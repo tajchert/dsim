@@ -345,6 +345,17 @@ class ResolvePortTests(TmpHomeCase):
             self.dsim.resolve_port()
         self.assertIsNone(self.dsim.resolve_port(required=False))
 
+    def test_only_running_agent_device(self):
+        with mock.patch.object(self.dsim, "known_ports", return_value=[5600, 5602]):
+            self.assertEqual(self.dsim.resolve_port(), 5602)
+
+    def test_studio_device_never_implicit(self):
+        with mock.patch.object(self.dsim, "known_ports", return_value=[5600]):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                self.dsim.resolve_port()
+            self.assertIsNone(self.dsim.resolve_port(required=False))
+            self.assertEqual(self.dsim.resolve_port("5600"), 5600)
+
 
 def node(bounds, **kw):
     n = {"bounds": bounds}
