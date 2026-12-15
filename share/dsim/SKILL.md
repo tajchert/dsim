@@ -85,7 +85,7 @@ performance numbers, and the final pre-release smoke. Platform `LocationManager`
    adb ~30 s, so the device's dsim supervisor quits the app over the socket instead. It also relaunches
    Studio's `am start --splashscreen-show-icon` (rejected by droidsim) without the flag, and when you close
    the app window it briefly reconnects 5600 so Studio's Run session ends. Needs a device started by
-   dsim 0.1.2+ (restart an older one: `dsim stop 5600; dsim studio`). The External Tool `dsim stop-app`
+   dsim 0.1.3+ (restart an older one: `dsim stop 5600; dsim studio`). The External Tool `dsim stop-app`
    still works as a Before launch step but is no longer needed.
 3. Logcat works (filter by tag or text; `package:mine` may stay empty). Apply Changes, Layout Inspector and
    Attach Debugger over adb don't.
