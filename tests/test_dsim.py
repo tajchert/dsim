@@ -611,34 +611,7 @@ class RejectedAmArgsTests(TmpHomeCase):
 
 
 
-class EndedByAppTests(TmpHomeCase):
-    def log(self, text):
-        path = os.path.join(self.home, "app.log")
-        write(path, text)
-        return path
-
-    def test_window_closed(self):
-        p = self.log("I droidsim-ctl: request: input key BACK\nI droidsim-am: last activity finished; exiting\n")
-        self.assertTrue(self.dsim.ended_by_app(p, "0"))
-
-    def test_window_close_button(self):
-        p = self.log("I droidsim-am: quit requested (window window-close): finishing the activities, then exiting 0\n"
-                     "DROIDSIM-RUN quit source=window-window-close\nI droidsim-am: last activity finished; exiting\n")
-        self.assertTrue(self.dsim.ended_by_app(p, "0"))
-
-    def test_socket_quit_is_not_the_app(self):
-        p = self.log("I droidsim-ctl: request: quit\nI droidsim-am: quit requested (ctl quit): finishing\n"
-                     "I droidsim-am: last activity finished; exiting\n")
-        self.assertFalse(self.dsim.ended_by_app(p, "0"))
-
-    def test_force_stop_is_not_the_app(self):
-        p = self.log('I droidsim-ctl: request: am ["force-stop", "dev5600"]\n'
-                     "I droidsim-am: last activity finished; exiting\n")
-        self.assertFalse(self.dsim.ended_by_app(p, "0"))
-
-    def test_crash(self):
-        self.assertTrue(self.dsim.ended_by_app(os.path.join(self.home, "nope.log"), "1"))
-
+class ForceStopRegexTests(TmpHomeCase):
     def test_force_stop_regex(self):
         self.assertTrue(self.dsim.FORCE_STOP_RE.search(
             '12-16 00:44:26.437 1 2 I droidsim-ctl: request: am ["force-stop", "dev5650"]'))

@@ -9,7 +9,7 @@ so every agent can have its own. dsim is the missing glue that makes it practica
 - **One device per agent:** `dsim start` gives each its own `127.0.0.1:PORT`.
 - **Fast installs:** `dsim deploy app.apk` takes ~1.5 s. dsim also fixes droidsim's 30 s stall when `adb install` or `am force-stop` hits a running app.
 - **UI control:** `dsim ui`, `tap`, `type`, `wait`, `shot` (`adb shell input`, `screencap`, Maestro don't work on droidsim).
-- **Android Studio:** the device shows up in the device menu; Run, Stop and closing the app window work.
+- **Android Studio:** the device shows up in the device menu; Run and Stop work.
 - **Agent instructions:** a skill and a short note for Claude Code, Codex and Gemini CLI.
 
 > Unofficial, not affiliated with Google. Built on droidsim's undocumented control socket, tested on Android CLI

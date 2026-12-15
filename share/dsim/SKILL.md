@@ -83,10 +83,9 @@ performance numbers, and the final pre-release smoke. Platform `LocationManager`
    Studio's device menu, and the app opens in its own window.
 2. Run, Stop and installs over a running app work: droidsim's own `am force-stop` stops nothing and stalls
    adb ~30 s, so the device's dsim supervisor quits the app over the socket instead. It also relaunches
-   Studio's `am start --splashscreen-show-icon` (rejected by droidsim) without the flag, and when you close
-   the app window it briefly reconnects 5600 so Studio's Run session ends. Needs a device started by
-   dsim 0.1.3+ (restart an older one: `dsim stop 5600; dsim studio`). The External Tool `dsim stop-app`
-   still works as a Before launch step but is no longer needed.
+   Studio's `am start --splashscreen-show-icon` (rejected by droidsim) without the flag. Needs a device
+   started by dsim 0.1.2+ (restart an older one: `dsim stop 5600; dsim studio`). Closing the app window
+   doesn't end Studio's Run session (droidsim has no `track-jdwp`): press Stop, or just Run again.
 3. Logcat works (filter by tag or text; `package:mine` may stay empty). Apply Changes, Layout Inspector and
    Attach Debugger over adb don't.
 4. Debugging: `dsim app-debug.apk --debug --window --instance dbg` (`--debug=suspend` waits), then a
