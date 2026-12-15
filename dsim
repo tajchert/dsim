@@ -1,0 +1,867 @@
+#!/usr/bin/env python3
+"""dsim: a small helper around droidsim (`android apksim`) for coding agents and Android Studio.
+
+Unofficial, not affiliated with Google. droidsim's control socket is undocumented; run
+`dsim doctor` after every `android update`.
+
+Ports: 5600 is the human / Android Studio instance (`dsim studio`).
+Agents use `dsim start` (first free even port from 5602 up).
+Serial is always 127.0.0.1:<PORT>, instance name dev<PORT>.
+
+Run `dsim help` for commands. Unknown commands pass through to `android apksim --`.
+Needs only Python 3.8+ stdlib.
+"""
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+
+VERSION = "0.1.0"
+TESTED_CLI = "1.1.17205650"
+STUDIO_PORT = 5600
+AGENT_PORTS = range(5602, 5700, 2)
+HOME = os.path.expanduser("~")
+RUN_DIR = os.path.join(HOME, ".apksim", "run")
+STATE_DIR = os.path.join(HOME, ".apksim", "dsim")
+ENV = dict(os.environ, ADB_MDNS="0", ADB_MDNS_OPENSCREEN="0", ANDROID_CLI_APKSIM="1")
+
+
+def die(msg, code=1):
+    print(f"dsim: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def sdk_dir():
+    for c in (os.environ.get("ANDROID_HOME"), os.environ.get("ANDROID_SDK_ROOT"),
+              os.path.join(HOME, "Library/Android/sdk"), os.path.join(HOME, "Android/Sdk")):
+        if c and os.path.isdir(c):
+            return c
+    return None
+
+
+def android_bin():
+    for c in (shutil.which("android"), os.path.join(HOME, ".local/bin/android")):
+        if c and os.path.exists(c):
+            return c
+    die("Android CLI (`android`) not found. Install it: https://developer.android.com/tools/agents")
+
+
+def adb_bin():
+    sdk = sdk_dir()
+    for c in (shutil.which("adb"), sdk and os.path.join(sdk, "platform-tools", "adb")):
+        if c and os.path.exists(c):
+            return c
+    die("adb not found (install Android SDK platform-tools or set ANDROID_HOME)")
+
+
+def adb(serial, *args, timeout=60, check=False):
+    r = subprocess.run([adb_bin(), "-s", serial, *args], env=ENV, capture_output=True,
+                       text=True, timeout=timeout)
+    if check and r.returncode != 0:
+        die(f"adb {' '.join(args)} failed: {r.stdout}{r.stderr}".strip())
+    return r
+
+
+def serial_of(port):
+    return f"127.0.0.1:{port}"
+
+
+def sock_path(port):
+    return os.path.join(RUN_DIR, f"dev{port}", "control.sock")
+
+
+# ---------------------------------------------------------------- control socket
+
+class SockError(Exception):
+    pass
+
+
+def ctl(port, line, timeout=15):
+    """One command per connection; returns payload bytes. Raises SockError."""
+    path = sock_path(port)
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(timeout)
+    try:
+        s.connect(path)
+    except (FileNotFoundError, ConnectionRefusedError):
+        raise SockError("no app running in this instance (no control socket)")
+    try:
+        s.sendall((line + "\n").encode())
+        s.shutdown(socket.SHUT_WR)
+        buf = b""
+        while True:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+    finally:
+        s.close()
+    head, _, rest = buf.partition(b"\n")
+    if head.startswith(b"ERR"):
+        raise SockError(head[3:].decode(errors="replace").strip())
+    if not head.startswith(b"OK"):
+        raise SockError(f"bad reply: {head[:80]!r}")
+    return rest[: int(head[2:])]
+
+
+def app_running(port):
+    try:
+        ctl(port, "ping", timeout=2)
+        return True
+    except (SockError, OSError):
+        return False
+
+
+def ctl_json(port, cmd):
+    return json.loads(ctl(port, cmd))
+
+
+# ---------------------------------------------------------------- instances
+
+def pidfile(port):
+    return os.path.join(STATE_DIR, f"{port}.pid")
+
+
+def read_pid(port):
+    try:
+        pid = int(open(pidfile(port)).read().strip())
+        os.kill(pid, 0)
+        return pid
+    except (OSError, ValueError):
+        return None
+
+
+def known_ports():
+    if not os.path.isdir(STATE_DIR):
+        return []
+    ports = []
+    for f in os.listdir(STATE_DIR):
+        if f.endswith(".pid") and f[:-4].isdigit():
+            p = int(f[:-4])
+            if read_pid(p):
+                ports.append(p)
+    return sorted(ports)
+
+
+def port_free(port):
+    s = socket.socket()
+    try:
+        s.bind(("127.0.0.1", port))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def is_droidsim(port):
+    r = adb(serial_of(port), "shell", "getprop", "ro.droidsim", timeout=5)
+    return r.stdout.strip() == "1"
+
+
+def resolve_port(arg=None, required=True):
+    """PORT, serial 127.0.0.1:PORT, instance devPORT, $ANDROID_SERIAL, or the only running one."""
+    if arg:
+        a = str(arg)
+        for prefix in ("127.0.0.1:", "localhost:", "dev"):
+            if a.startswith(prefix):
+                a = a[len(prefix):]
+        if a.isdigit():
+            return int(a)
+        die(f"not a port/serial/instance: {arg}")
+    env = os.environ.get("ANDROID_SERIAL", "")
+    if env.startswith("127.0.0.1:") and env.split(":")[1].isdigit():
+        return int(env.split(":")[1])
+    ports = known_ports()
+    if len(ports) == 1:
+        return ports[0]
+    if not required:
+        return None
+    die("which instance? pass PORT (running: %s)" % (", ".join(map(str, ports)) or "none"))
+
+
+def kill_tree(pid):
+    try:
+        kids = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout.split()
+    except OSError:
+        kids = []
+    for k in kids:
+        kill_tree(int(k))
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
+
+
+def start(port=None, window=False, quiet=False):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    if port is None:
+        port = next((p for p in AGENT_PORTS if not read_pid(p) and port_free(p)), None)
+        if port is None:
+            die("no free port in 5602-5698")
+    serial = serial_of(port)
+    if read_pid(port):
+        adb_bin()
+        subprocess.run([adb_bin(), "connect", serial], env=ENV, capture_output=True, timeout=10)
+        if is_droidsim(port):
+            print(serial)
+            return port
+    if not port_free(port):
+        die(f"port {port} is in use by something else")
+    cmd = [android_bin(), "--no-metrics", "apksim", "--", "adbd", "--port", str(port),
+           "--instance", f"dev{port}"]
+    if not window:
+        cmd.append("--headless")
+    log = open(os.path.join(STATE_DIR, f"{port}.log"), "w")
+    proc = subprocess.Popen(cmd, env=ENV, stdout=log, stderr=subprocess.STDOUT,
+                            stdin=subprocess.DEVNULL, start_new_session=True)
+    open(pidfile(port), "w").write(str(proc.pid))
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            die(f"droidsim exited ({proc.returncode}); see {STATE_DIR}/{port}.log")
+        subprocess.run([adb_bin(), "connect", serial], env=ENV, capture_output=True, timeout=10)
+        try:
+            if is_droidsim(port):
+                print(serial)
+                if not quiet:
+                    print(f"instance dev{port}, pid {proc.pid}, {'windowed' if window else 'headless'}",
+                          file=sys.stderr)
+                return port
+        except subprocess.TimeoutExpired:
+            pass
+        time.sleep(0.2)
+    kill_tree(proc.pid)
+    die("droidsim did not become ready in 30 s")
+
+
+def stop(port):
+    serial = serial_of(port)
+    pid = read_pid(port)
+    if app_running(port):
+        try:
+            ctl(port, "quit", timeout=3)
+        except (SockError, OSError):
+            pass
+    subprocess.run([adb_bin(), "disconnect", serial], env=ENV, capture_output=True, timeout=10)
+    if pid:
+        kill_tree(pid)
+        print(f"stopped {serial} (pid {pid})")
+    else:
+        print(f"{serial}: not started by this wrapper (no live pidfile); nothing killed")
+    try:
+        os.remove(pidfile(port))
+    except OSError:
+        pass
+
+
+def stop_app(port, wait=5.0):
+    """Stop the running app via the socket. adb force-stop / install-while-running stall ~30 s."""
+    if not app_running(port):
+        return False
+    try:
+        ctl(port, "quit", timeout=5)
+    except (SockError, OSError):
+        pass
+    deadline = time.time() + wait
+    while time.time() < deadline and app_running(port):
+        time.sleep(0.1)
+    return True
+
+
+# ---------------------------------------------------------------- apk helpers
+
+def aapt2():
+    sdk = sdk_dir()
+    bt = os.path.join(sdk, "build-tools") if sdk else ""
+    if bt and os.path.isdir(bt):
+        for v in sorted(os.listdir(bt), reverse=True):
+            p = os.path.join(bt, v, "aapt2")
+            if os.path.exists(p):
+                return p
+    return shutil.which("aapt2")
+
+
+def badging(apk):
+    tool = aapt2()
+    if not tool:
+        die("aapt2 not found (needed to read the APK's package/launcher); pass --activity pkg/.Act")
+    out = subprocess.run([tool, "dump", "badging", apk], capture_output=True, text=True).stdout
+    pkg = act = None
+    for line in out.splitlines():
+        if line.startswith("package: name='"):
+            pkg = line.split("'")[1]
+        elif line.startswith("launchable-activity: name='") and not act:
+            act = line.split("'")[1]
+    return pkg, act
+
+
+def wait_drawn(port, timeout=20):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            w = ctl_json(port, "windows")
+            if any(x.get("drawsFinished") for x in w.get("windows", [])):
+                return True
+        except (SockError, OSError, ValueError):
+            pass
+        time.sleep(0.1)
+    return False
+
+
+def deploy(port, apks, activity=None, fresh=False, no_launch=False):
+    serial = serial_of(port)
+    pkg, act = badging(apks[0])
+    t0 = time.time()
+    if stop_app(port):
+        print("stopped running app via socket", file=sys.stderr)
+    if fresh and pkg:
+        adb(serial, "shell", "pm", "clear", pkg, timeout=60)
+    args = ["install-multiple", "-r", "-t", *apks] if len(apks) > 1 else ["install", "-r", "-t", apks[0]]
+    r = adb(serial, *args, timeout=300)
+    if r.returncode != 0 or "Success" not in r.stdout:
+        die(f"install failed: {(r.stdout + r.stderr).strip()[-400:]}")
+    print(f"installed {pkg} in {time.time() - t0:.1f}s", file=sys.stderr)
+    if no_launch:
+        return
+    component = activity or (f"{pkg}/{act}" if act else None)
+    if not component:
+        die("no launchable activity found; pass --activity pkg/.Activity")
+    if "/" not in component:
+        component = f"{pkg}/{component}"
+    r = adb(serial, "shell", "am", "start", "-W", "-n", component, timeout=60)
+    if "Error" in r.stdout or r.returncode != 0:
+        die(f"am start failed: {(r.stdout + r.stderr).strip()}")
+    drawn = wait_drawn(port)
+    print(f"{component} {'drawn' if drawn else 'NOT drawn after 20 s'} ({time.time() - t0:.1f}s total)")
+    if not drawn:
+        sys.exit(1)
+
+
+# ---------------------------------------------------------------- UI helpers
+
+def iter_nodes(node, depth=0):
+    yield node, depth
+    for c in node.get("children") or []:
+        yield from iter_nodes(c, depth + 1)
+
+
+def shown_nodes(port):
+    views = ctl_json(port, "dump-views")
+    for wi, w in enumerate(views.get("windows", [])):
+        for n, d in iter_nodes(w.get("root") or {}):
+            if n.get("shown") is False or n.get("visibility") in ("GONE", "INVISIBLE"):
+                continue
+            b = n.get("bounds")
+            if not b or b[2] <= b[0] or b[3] <= b[1]:
+                continue
+            yield wi, n, d
+
+
+def describe(n):
+    parts = [str(n.get("bounds")).replace(" ", ""), (n.get("class") or "").split(".")[-1]]
+    for k in ("id", "testTag"):
+        if n.get(k):
+            parts.append(f"#{n[k]}")
+            break
+    if n.get("text"):
+        parts.append(json.dumps(n["text"], ensure_ascii=False))
+    if n.get("desc"):
+        parts.append("desc=" + json.dumps(n["desc"], ensure_ascii=False))
+    if n.get("hint"):
+        parts.append("hint=" + json.dumps(n["hint"], ensure_ascii=False))
+    flags = [f for f in ("clickable", "checked", "selected", "focused", "scrollable", "password")
+             if n.get(f)]
+    if n.get("enabled") is False:
+        flags.append("disabled")
+    if n.get("error"):
+        flags.append("error=" + json.dumps(n["error"], ensure_ascii=False))
+    if flags:
+        parts.append("[" + ",".join(flags) + "]")
+    return " ".join(parts)
+
+
+def ui(port, everything=False):
+    """Compact listing: only nodes with text/desc/id or clickable, unless --all."""
+    lines, seen = [], set()
+    for wi, n, d in shown_nodes(port):
+        interesting = any(n.get(k) for k in ("text", "desc", "id", "testTag", "hint", "clickable",
+                                              "scrollable", "checkable"))
+        line = f"w{wi} " + describe(n)
+        if (everything or interesting) and line not in seen:  # Compose trees repeat nodes
+            seen.add(line)
+            lines.append(line)
+    print("\n".join(lines))
+
+
+def find(port, query):
+    """Match by exact text/desc/id/testTag, then case-insensitive substring. Topmost window wins."""
+    nodes = list(shown_nodes(port))
+    q = query.lower()
+
+    def keys(n):
+        return [str(n.get(k)) for k in ("text", "desc", "id", "testTag", "resourceId") if n.get(k)]
+
+    for pred in (lambda n: query in keys(n),
+                 lambda n: any(q in k.lower() for k in keys(n))):
+        hits = [(wi, n) for wi, n, _ in nodes if pred(n)]
+        if hits:
+            hits.sort(key=lambda h: (-h[0], not h[1].get("clickable")))
+            return hits[0][1]
+    return None
+
+
+def center(n):
+    l, t, r, b = n["bounds"]
+    return (l + r) // 2, (t + b) // 2
+
+
+def wait_for(port, query, timeout=10.0, gone=False):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            n = find(port, query)
+        except (SockError, OSError, ValueError):
+            n = None
+        if (n is None) == gone:
+            return n or True
+        time.sleep(0.15)
+    return None
+
+
+# ---------------------------------------------------------------- setup
+
+BEGIN = "<!-- dsim:begin (managed by `dsim setup`; `dsim setup --remove` deletes it) -->"
+END = "<!-- dsim:end -->"
+BLOCK_RE = re.compile(r"\n*<!-- dsim:begin[^\n]*-->.*?<!-- dsim:end -->\n?", re.S)
+TOOL_PREFIX = "dsim "
+SKILL_MARK = ".dsim-managed"
+
+
+def data_dir():
+    here = os.path.dirname(os.path.realpath(__file__))
+    for c in (os.path.join(here, "share", "dsim"), os.path.join(here, "..", "share", "dsim")):
+        if os.path.exists(os.path.join(c, "SKILL.md")):
+            return os.path.normpath(c)
+    die("can't find share/dsim (SKILL.md, agents-note.md) next to the dsim script")
+
+
+def dsim_command():
+    """Stable path for IDE tools: the PATH entry (e.g. /opt/homebrew/bin/dsim) survives upgrades."""
+    return shutil.which("dsim") or os.path.abspath(sys.argv[0])
+
+
+def backup_once(path):
+    if os.path.exists(path) and not os.path.exists(path + ".bak-dsim"):
+        shutil.copy2(path, path + ".bak-dsim")
+
+
+def upsert_block(text, note):
+    block = f"{BEGIN}\n{note.strip()}\n{END}\n"
+    if BLOCK_RE.search(text):
+        return BLOCK_RE.sub(lambda _: "\n\n" + block, text, count=1).lstrip("\n")
+    return (text.rstrip("\n") + "\n\n" + block) if text.strip() else block
+
+
+def remove_block(text):
+    out = BLOCK_RE.sub("\n", text)
+    return out.rstrip("\n") + "\n" if out.strip() else ""
+
+
+def write_if_changed(path, new, dry, label):
+    old = open(path).read() if os.path.exists(path) else ""
+    if old == new:
+        print(f"  = {label}: up to date")
+        return
+    if not new.strip():  # only dsim's content was there: delete the file instead of leaving it empty
+        print(f"  {'~' if dry else '✓'} {label}: {'would delete' if dry else 'deleted'} {path}")
+        if not dry:
+            os.remove(path)
+        return
+    print(f"  {'~' if dry else '✓'} {label}: {'would update' if dry else 'updated'} {path}")
+    if not dry:
+        backup_once(path)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "w").write(new)
+
+
+def agent_targets():
+    """(label, instruction file, skills dir or None) for agent tools present on this machine."""
+    codex_home = os.environ.get("CODEX_HOME", os.path.join(HOME, ".codex"))
+    out = []
+    if os.path.isdir(os.path.join(HOME, ".claude")):
+        out.append(("Claude Code", os.path.join(HOME, ".claude", "CLAUDE.md"),
+                    os.path.join(HOME, ".claude", "skills")))
+    if os.path.isdir(codex_home):
+        out.append(("Codex", os.path.join(codex_home, "AGENTS.md"), None))
+    if os.path.isdir(os.path.join(HOME, ".gemini")):
+        out.append(("Gemini CLI", os.path.join(HOME, ".gemini", "GEMINI.md"), None))
+    return out
+
+
+def install_skill(dst_root, dry):
+    dst = os.path.join(dst_root, "dsim")
+    src = os.path.join(data_dir(), "SKILL.md")
+    if os.path.lexists(dst) and not os.path.exists(os.path.join(dst, SKILL_MARK)):
+        print(f"  ! skill: {dst} exists and wasn't made by dsim; left alone")
+        return
+    new = open(src).read()
+    cur = os.path.join(dst, "SKILL.md")
+    if os.path.exists(cur) and open(cur).read() == new:
+        print(f"  = skill: up to date in {dst}")
+        return
+    print(f"  {'~' if dry else '✓'} skill: {'would install' if dry else 'installed'} {dst}")
+    if not dry:
+        os.makedirs(dst, exist_ok=True)
+        shutil.copyfile(src, cur)
+        open(os.path.join(dst, SKILL_MARK), "w").write(f"dsim {VERSION}\n")
+
+
+def remove_skill(dst_root, dry):
+    dst = os.path.join(dst_root, "dsim")
+    if os.path.exists(os.path.join(dst, SKILL_MARK)):
+        print(f"  {'~' if dry else '✓'} skill: {'would remove' if dry else 'removed'} {dst}")
+        if not dry:
+            shutil.rmtree(dst)
+
+
+def setup_agents(dry, remove=False):
+    print("Agents")
+    note = open(os.path.join(data_dir(), "agents-note.md")).read()
+    skill_roots = [os.path.join(HOME, ".agents", "skills")]  # Codex, Gemini CLI and others read this
+    for label, path, skills in agent_targets():
+        old = open(path).read() if os.path.exists(path) else ""
+        new = remove_block(old) if remove else upsert_block(old, note)
+        if remove and old == new:
+            continue
+        write_if_changed(path, new, dry, label)
+        if skills:
+            skill_roots.append(skills)
+    for root in skill_roots:
+        (remove_skill if remove else install_skill)(root, dry)
+    if not agent_targets() and not remove:
+        print("  no ~/.claude, ~/.codex or ~/.gemini found; skill installed to ~/.agents/skills only")
+
+
+def setup_project(project, dry, remove=False):
+    print(f"Project {project}")
+    names = ("AGENTS.md", "CLAUDE.md", "GEMINI.md")
+    path = next((os.path.join(project, n) for n in names if os.path.exists(os.path.join(project, n))),
+                os.path.join(project, "AGENTS.md"))
+    old = open(path).read() if os.path.exists(path) else ""
+    note = open(os.path.join(data_dir(), "agents-note.md")).read()
+    write_if_changed(path, remove_block(old) if remove else upsert_block(old, note), dry,
+                     os.path.basename(path))
+
+
+def studio_config_dirs():
+    roots = [os.path.join(HOME, "Library", "Application Support", "Google"),  # macOS
+             os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config")), "Google")]
+    dirs = []
+    for r in roots:
+        if os.path.isdir(r):
+            dirs += [os.path.join(r, d) for d in sorted(os.listdir(r))
+                     if d.startswith("AndroidStudio") and os.path.isdir(os.path.join(r, d))]
+    return dirs
+
+
+def studio_tools(cmd):
+    tools = [("dsim stop-app", f"Stop the app on the droidsim Studio device ({serial_of(STUDIO_PORT)}) "
+              "so Run doesn't stall ~60 s. Add it under Run configuration > Before launch.",
+              f"stop-app {STUDIO_PORT}"),
+             ("dsim studio", f"Start the droidsim device for Android Studio ({serial_of(STUDIO_PORT)}, "
+              "windowed)", "studio"),
+             ("dsim stop", f"Stop the droidsim Studio device ({serial_of(STUDIO_PORT)})",
+              f"stop {STUDIO_PORT}")]
+    out = []
+    for name, desc, params in tools:
+        t = ET.Element("tool", {
+            "name": name, "description": desc, "showInMainMenu": "true", "showInEditor": "false",
+            "showInProject": "false", "showInSearchPopup": "true", "disabled": "false",
+            "useConsole": "true", "showConsoleOnStdOut": "false", "showConsoleOnStdErr": "true",
+            "synchronizeAfterRun": "false"})
+        ex = ET.SubElement(t, "exec")
+        for k, v in (("COMMAND", cmd), ("PARAMETERS", params), ("WORKING_DIRECTORY", HOME)):
+            ET.SubElement(ex, "option", {"name": k, "value": v})
+        out.append(t)
+    return out
+
+
+def merge_tools_xml(text, cmd, remove=False):
+    """Return new External Tools.xml content with dsim tools replaced (or removed); others kept."""
+    root = ET.fromstring(text) if text.strip() else ET.Element("toolSet", {"name": "External Tools"})
+    for t in list(root.findall("tool")):
+        if t.get("name", "").startswith(TOOL_PREFIX):
+            root.remove(t)
+    if not remove:
+        root.extend(studio_tools(cmd))
+    if remove and not len(root):
+        return ""
+    if hasattr(ET, "indent"):
+        ET.indent(root, "  ")
+    return ET.tostring(root, encoding="unicode") + "\n"
+
+
+def setup_studio(dry, remove=False):
+    print("Android Studio")
+    dirs = studio_config_dirs()
+    if not dirs:
+        print("  no Android Studio config found (~/Library/Application Support/Google/AndroidStudio*"
+              " or ~/.config/Google/AndroidStudio*); skipped")
+        return
+    cmd = dsim_command()
+    for d in dirs:
+        path = os.path.join(d, "tools", "External Tools.xml")
+        old = open(path).read() if os.path.exists(path) else ""
+        try:
+            new = merge_tools_xml(old, cmd, remove)
+        except ET.ParseError as e:
+            print(f"  ! {os.path.basename(d)}: can't parse {path} ({e}); left alone")
+            continue
+        if remove and not old:
+            continue
+        write_if_changed(path, new, dry, os.path.basename(d))
+    running = subprocess.run(["pgrep", "-f", "Android Studio.app/Contents/MacOS/studio|bin/studio"],
+                             capture_output=True).returncode == 0
+    if not remove:
+        print(f"  Tools run {cmd}. Restart Android Studio to load them{' (it is running now)' if running else ''}.")
+        print("  Per project, once: Run > Edit Configurations > your app > Before launch > + >"
+              " Run External tool > 'dsim stop-app'.")
+
+
+def cmd_setup(args):
+    dry = "--dry-run" in args
+    remove = "--remove" in args
+    project = None
+    if "--project" in args:
+        i = args.index("--project")
+        if i + 1 >= len(args):
+            die("setup --project DIR")
+        project = os.path.abspath(os.path.expanduser(args[i + 1]))
+        if not os.path.isdir(project):
+            die(f"not a directory: {project}")
+    if project:
+        setup_project(project, dry, remove)
+        return
+    want_studio, want_agents = "--studio" in args, "--agents" in args
+    if not (want_studio or want_agents):
+        want_studio = want_agents = True
+    if want_studio:
+        setup_studio(dry, remove)
+    if want_agents:
+        setup_agents(dry, remove)
+    if dry:
+        print("dry run: nothing written")
+
+
+# ---------------------------------------------------------------- commands
+
+HELP = f"""dsim {VERSION} - droidsim (android apksim) helper for agents and Android Studio.
+Serial = 127.0.0.1:PORT, instance dev<PORT>.
+PORT may be omitted when $ANDROID_SERIAL=127.0.0.1:PORT or exactly one instance runs.
+
+Instances
+  start [PORT] [--window]     start an adbd instance; prints the serial. No PORT: first free
+                              even port 5602+ (agents). Idempotent.
+  studio                      start the Android Studio instance: port {STUDIO_PORT}, with a window
+  stop [PORT|--all]           stop instance(s) this wrapper started (by PID tree)
+  ls                          list instances started by this wrapper
+  doctor                      check CLI version, pack, adb, socket protocol
+
+Setup (re-run after `brew upgrade dsim`)
+  setup [--studio] [--agents] [--dry-run]
+                              Android Studio External Tools (every installed version) and
+                              agent skill + a short note in ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md,
+                              ~/.gemini/GEMINI.md (only for tools you have). Default: both.
+  setup --project DIR         add the short note to DIR/AGENTS.md (or CLAUDE.md / GEMINI.md if no AGENTS.md)
+  setup --remove              undo everything setup added
+
+Apps
+  deploy [PORT] APK... [--activity pkg/.Act] [--fresh] [--no-launch]
+                              stop app via socket, install, launch, wait for first frame
+  stop-app [PORT|--all]       stop the running app via socket (do this before a Studio Run)
+  logcat [PORT] [ARGS...]     adb logcat on the instance (e.g. -d -t 200 '*:E')
+
+UI (control socket, ms per call)
+  ui [PORT] [--all]           compact list of on-screen nodes: bounds class #id "text" [flags]
+  tap [PORT] TEXT|ID          tap the node matching text/desc/id/testTag
+  tapxy [PORT] X Y            tap display pixels
+  type [PORT] TEXT            commit text into the focused field (tap the field first)
+  key [PORT] KEY...           BACK, ENTER, DEL, CTRL+A, keycode
+  swipe [PORT] X1 Y1 X2 Y2 [MS]
+  wait [PORT] TEXT [SECS]     wait until a node matches (exit 1 on timeout); --gone to wait for absence
+  shot [PORT] FILE.png        screenshot
+  ctl [PORT] COMMAND...       raw socket command, payload to stdout (help, windows, dump-views,
+                              location set LAT LON, rotate 90, night yes, input ime, ...)
+
+Anything else is passed to: android --no-metrics apksim -- ...
+Tested on Android CLI {TESTED_CLI}."""
+
+
+def pop_port(args, need_more=0):
+    """Take a leading PORT-like arg if present (and enough args remain)."""
+    if args and len(args) > need_more and (args[0].isdigit() or args[0].startswith(("127.0.0.1:", "dev"))) \
+            and not (args[0].isdigit() and len(args[0]) < 4):
+        return resolve_port(args.pop(0)), args
+    return resolve_port(None), args
+
+
+def cmd_doctor():
+    ok = True
+    v = subprocess.run([android_bin(), "--version"], capture_output=True, text=True, env=ENV, timeout=30).stdout
+    v = v.strip().splitlines()[-1] if v.strip() else "?"
+    print(f"android CLI: {v}" + ("" if v == TESTED_CLI else f"  (WARNING: wrapper tested on {TESTED_CLI})"))
+    r = subprocess.run([android_bin(), "--no-metrics", "apksim", "--", "version"], capture_output=True,
+                       text=True, env=ENV, timeout=600)
+    print("pack:", (r.stdout.strip().splitlines() or ["MISSING"])[-1][:120])
+    print("adb:", adb_bin())
+    print("aapt2:", aapt2() or "MISSING (deploy needs --activity)")
+    for p in known_ports():
+        alive = app_running(p)
+        line = f"{serial_of(p)}: up, app {'running' if alive else 'not running'}"
+        if alive:
+            try:
+                h = ctl(p, "help").decode()
+                missing = [c for c in ("dump-views", "screenshot", "input", "windows", "quit", "location")
+                           if c not in h]
+                if missing:
+                    ok = False
+                    line += f"  PROTOCOL CHANGED, missing: {missing}"
+            except SockError as e:
+                ok = False
+                line += f"  socket error: {e}"
+        print(line)
+    sys.exit(0 if ok else 1)
+
+
+def cmd_ls():
+    ports = known_ports()
+    if not ports:
+        print("no instances started by this wrapper")
+        return
+    for p in ports:
+        act = "-"
+        if app_running(p):
+            try:
+                ws = ctl_json(p, "windows").get("windows", [])
+                act = next((w.get("activity") for w in ws if w.get("activity")), "?")
+            except (SockError, OSError, ValueError):
+                act = "?"
+        role = "studio" if p == STUDIO_PORT else "agent"
+        print(f"{serial_of(p):18} dev{p:<6} pid {read_pid(p):<7} {role:6} app: {act}")
+
+
+def main(argv):
+    if not argv or argv[0] in ("help", "-h", "--help"):
+        print(HELP)
+        return
+    if argv[0] in ("--version", "-V"):
+        print(f"dsim {VERSION}")
+        return
+    cmd, args = argv[0], list(argv[1:])
+    try:
+        if cmd == "start":
+            window = "--window" in args
+            args = [a for a in args if a != "--window"]
+            start(resolve_port(args[0]) if args else None, window=window)
+        elif cmd == "studio":
+            start(STUDIO_PORT, window=True)
+            print(f"In Android Studio pick device 'droidsim' ({serial_of(STUDIO_PORT)}). "
+                  f"Before each Run: dsim stop-app {STUDIO_PORT} (or the 'dsim stop-app' External Tool)",
+                  file=sys.stderr)
+        elif cmd == "stop":
+            if args == ["--all"]:
+                for p in known_ports():
+                    stop(p)
+            else:
+                stop(resolve_port(args[0] if args else None))
+        elif cmd == "ls":
+            cmd_ls()
+        elif cmd == "doctor":
+            cmd_doctor()
+        elif cmd == "setup":
+            cmd_setup(args)
+        elif cmd == "deploy":
+            activity, fresh, no_launch, rest = None, False, False, []
+            it = iter(args)
+            for a in it:
+                if a == "--activity":
+                    activity = next(it)
+                elif a == "--fresh":
+                    fresh = True
+                elif a == "--no-launch":
+                    no_launch = True
+                else:
+                    rest.append(a)
+            port, apks = pop_port(rest, need_more=1)
+            if not apks:
+                die("deploy [PORT] APK...")
+            for a in apks:
+                if not os.path.exists(a):
+                    die(f"no such APK: {a}")
+            deploy(port, apks, activity, fresh, no_launch)
+        elif cmd == "stop-app":
+            ports = known_ports() if args == ["--all"] else [resolve_port(args[0] if args else None)]
+            for p in ports:
+                print(f"{serial_of(p)}: {'app stopped' if stop_app(p) else 'no app running'}")
+        elif cmd == "logcat":
+            port, rest = pop_port(args)
+            os.execvpe(adb_bin(), [adb_bin(), "-s", serial_of(port), "logcat", *rest], ENV)
+        elif cmd == "ui":
+            port, rest = pop_port(args)
+            ui(port, everything="--all" in rest)
+        elif cmd == "tap":
+            port, rest = pop_port(args, need_more=1)
+            q = " ".join(rest)
+            n = wait_for(port, q, timeout=5)
+            if not n:
+                die(f"no on-screen node matches {q!r} (see `dsim ui`)")
+            x, y = center(n)
+            ctl(port, f"input tap {x} {y}")
+            print(f"tapped {describe(n)} at {x},{y}")
+        elif cmd == "tapxy":
+            port, rest = pop_port(args, need_more=2)
+            print(ctl(port, f"input tap {rest[0]} {rest[1]}").decode().strip())
+        elif cmd == "type":
+            port, rest = pop_port(args, need_more=1)
+            ctl(port, "input text " + json.dumps(" ".join(rest), ensure_ascii=False))
+        elif cmd == "key":
+            port, rest = pop_port(args, need_more=1)
+            ctl(port, "input key " + " ".join(rest))
+        elif cmd == "swipe":
+            port, rest = pop_port(args, need_more=4)
+            ctl(port, "input swipe " + " ".join(rest))
+        elif cmd == "wait":
+            gone = "--gone" in args
+            args = [a for a in args if a != "--gone"]
+            port, rest = pop_port(args, need_more=1)
+            secs = float(rest.pop()) if len(rest) > 1 and rest[-1].replace(".", "").isdigit() else 10.0
+            q = " ".join(rest)
+            if not wait_for(port, q, timeout=secs, gone=gone):
+                die(f"timeout after {secs:g}s waiting for {q!r}{' to disappear' if gone else ''}")
+        elif cmd == "shot":
+            port, rest = pop_port(args, need_more=1)
+            if not rest:
+                die("shot [PORT] FILE.png")
+            open(rest[0], "wb").write(ctl(port, "screenshot", timeout=30))
+            print(rest[0])
+        elif cmd == "ctl":
+            port, rest = pop_port(args, need_more=1)
+            out = ctl(port, " ".join(rest), timeout=30)
+            sys.stdout.buffer.write(out if out.endswith(b"\n") or not out.isascii() else out + b"\n")
+        else:
+            os.execvpe(android_bin(), [android_bin(), "--no-metrics", "apksim", "--", cmd, *args], ENV)
+    except SockError as e:
+        die(str(e))
+    except subprocess.TimeoutExpired as e:
+        die(f"timed out: {' '.join(map(str, e.cmd))}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
