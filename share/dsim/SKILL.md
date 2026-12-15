@@ -83,6 +83,8 @@ performance numbers, and the final pre-release smoke. Platform `LocationManager`
    Studio's device menu, and the app opens in its own window.
 2. Run works, but if the app is already open Studio's force-stop and install stall ~60 s. `dsim setup` adds
    the External Tool `dsim stop-app`; add it once per project under Run configuration > Before launch.
+   droidsim rejects Studio's `am start --splashscreen-show-icon` and the app quits at once; devices started
+   by dsim 0.1.1+ relaunch it without the flag (restart an older 5600 device: `dsim stop 5600; dsim studio`).
 3. Logcat works (filter by tag or text; `package:mine` may stay empty). Apply Changes, Layout Inspector and
    Attach Debugger over adb don't.
 4. Debugging: `dsim app-debug.apk --debug --window --instance dbg` (`--debug=suspend` waits), then a

@@ -572,5 +572,32 @@ class CliTests(SetupBase):
         self.assertIn("Instances", r.stdout)
 
 
+class RejectedAmArgsTests(TmpHomeCase):
+    REQ = ('droidsim-ctl: request: am ["start", "-n", "a.b/.Main", "-a", "android.intent.action.MAIN", '
+           '"-c", "android.intent.category.LAUNCHER"%s]')
+
+    def log(self, text):
+        path = os.path.join(self.home, "app.log")
+        write(path, text)
+        return path
+
+    def test_splash_flag_then_quit_returns_clean_args(self):
+        p = self.log(self.REQ % ', "--splashscreen-show-icon"' + "\ndroidsim-ctl: request: quit\n")
+        self.assertEqual(self.dsim.rejected_am_args(p),
+                         ["start", "-n", "a.b/.Main", "-a", "android.intent.action.MAIN",
+                          "-c", "android.intent.category.LAUNCHER"])
+
+    def test_supported_args_are_left_alone(self):
+        p = self.log(self.REQ % "" + "\ndroidsim-ctl: request: quit\n")
+        self.assertIsNone(self.dsim.rejected_am_args(p))
+
+    def test_flag_without_quit_is_left_alone(self):
+        p = self.log(self.REQ % ', "--splashscreen-show-icon"' + "\nsomething else\n")
+        self.assertIsNone(self.dsim.rejected_am_args(p))
+
+    def test_missing_log(self):
+        self.assertIsNone(self.dsim.rejected_am_args(os.path.join(self.home, "nope.log")))
+
+
 if __name__ == "__main__":
     unittest.main()
