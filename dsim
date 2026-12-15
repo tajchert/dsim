@@ -19,10 +19,11 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import xml.etree.ElementTree as ET
 
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 TESTED_CLI = "1.1.17205650"
 STUDIO_PORT = 5600
 AGENT_PORTS = range(5602, 5700, 2)
@@ -273,8 +274,59 @@ def rejected_am_args(app_log):
     return None
 
 
+def ended_by_app(app_log, status):
+    """True if the app ended on its own (window closed, last activity finished, crash), not by a
+    quit or force-stop request (dsim stop-app, Studio's Stop button, an install)."""
+    if status != "0":
+        return True
+    try:
+        tail = open(app_log, errors="replace").read().splitlines()[-40:]
+    except OSError:
+        return False
+    if any("request: quit" in l or "quit requested" in l or "force-stop" in l for l in tail):
+        return False
+    return any("last activity finished" in l for l in tail)
+
+
+def end_studio_session(port):
+    """Studio can't see processes on droidsim (no ps/jdwp), so its Run session never ends on its own.
+    A short adb disconnect/reconnect makes Studio drop the session, as if the app had stopped."""
+    serial = serial_of(port)
+    subprocess.run([adb_bin(), "disconnect", serial], env=ENV, capture_output=True, timeout=10)
+    time.sleep(1)
+    subprocess.run([adb_bin(), "connect", serial], env=ENV, capture_output=True, timeout=10)
+
+
+FORCE_STOP_RE = re.compile(r'droidsim-ctl: request: am \["force-stop"')
+
+
+def watch_force_stop(port, app_log, alive):
+    """droidsim's `am force-stop` names the instance, not the app, so it stops nothing and adb waits ~30 s
+    (Studio's Stop button, installs over a running app). Seeing it in the app log, quit the app over the
+    socket instead: the pending force-stop then returns at once."""
+    try:
+        f = open(app_log, errors="replace")
+    except OSError:
+        return
+    with f:
+        f.seek(0, os.SEEK_END)  # a relaunch reuses the log: skip what an earlier run wrote
+        while alive.is_set():
+            line = f.readline()
+            if not line:
+                time.sleep(0.1)
+                continue
+            if FORCE_STOP_RE.search(line):
+                print("dsim: force-stop requested; quitting the app over the socket", flush=True)
+                try:
+                    ctl(port, "quit", timeout=5)
+                except (SockError, OSError):
+                    pass
+                return
+
+
 def supervise(port, cmd):
-    """Run droidsim adbd, pass its output through, and repair launches it rejects."""
+    """Run droidsim adbd, pass its output through, and repair what Studio's adb calls hit: launches it
+    rejects, force-stops that do nothing, Run sessions that never end."""
     proc = subprocess.Popen(cmd, env=ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             stdin=subprocess.DEVNULL, text=True, bufsize=1)
 
@@ -288,17 +340,25 @@ def supervise(port, cmd):
         sys.stdout.flush()
         m = STARTED_RE.search(line)
         if m:
-            started[m.group(2)] = (time.time(), m.group(3))
+            alive = threading.Event()
+            alive.set()
+            threading.Thread(target=watch_force_stop, args=(port, m.group(3), alive), daemon=True).start()
+            started[m.group(2)] = (time.time(), m.group(3), alive)
             continue
         m = EXITED_RE.search(line)
         if m and m.group(2) in started:
-            t0, app_log = started.pop(m.group(2))
+            t0, app_log, alive = started.pop(m.group(2))
+            alive.clear()
             args = rejected_am_args(app_log) if time.time() - t0 < 15 else None
             if args:
                 print(f"dsim: launch quit by droidsim (unsupported am flag); relaunching: am {' '.join(args)}",
                       flush=True)
                 subprocess.Popen([adb_bin(), "-s", serial_of(port), "shell", "am", *args], env=ENV,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            elif port == STUDIO_PORT and ended_by_app(app_log, m.group(3)):
+                print(f"dsim: {m.group(1)} ended; reconnecting {serial_of(port)} so Studio ends the Run session",
+                      flush=True)
+                end_studio_session(port)
     sys.exit(proc.wait())
 
 
@@ -747,7 +807,7 @@ Setup (re-run after `brew upgrade dsim`)
 Apps
   deploy [PORT] APK... [--activity pkg/.Act] [--fresh] [--no-launch]
                               stop app via socket, install, launch, wait for first frame
-  stop-app [PORT|--all]       stop the running app via socket (do this before a Studio Run)
+  stop-app [PORT|--all]       stop the running app via socket
   logcat [PORT] [ARGS...]     adb logcat on the instance (e.g. -d -t 200 '*:E')
 
 UI (control socket, ms per call)

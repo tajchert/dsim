@@ -599,5 +599,34 @@ class RejectedAmArgsTests(TmpHomeCase):
         self.assertIsNone(self.dsim.rejected_am_args(os.path.join(self.home, "nope.log")))
 
 
+
+class EndedByAppTests(TmpHomeCase):
+    def log(self, text):
+        path = os.path.join(self.home, "app.log")
+        write(path, text)
+        return path
+
+    def test_window_closed(self):
+        p = self.log("I droidsim-ctl: request: input key BACK\nI droidsim-am: last activity finished; exiting\n")
+        self.assertTrue(self.dsim.ended_by_app(p, "0"))
+
+    def test_socket_quit_is_not_the_app(self):
+        p = self.log("I droidsim-ctl: request: quit\nI droidsim-am: last activity finished; exiting\n")
+        self.assertFalse(self.dsim.ended_by_app(p, "0"))
+
+    def test_force_stop_is_not_the_app(self):
+        p = self.log('I droidsim-ctl: request: am ["force-stop", "dev5600"]\n'
+                     "I droidsim-am: last activity finished; exiting\n")
+        self.assertFalse(self.dsim.ended_by_app(p, "0"))
+
+    def test_crash(self):
+        self.assertTrue(self.dsim.ended_by_app(os.path.join(self.home, "nope.log"), "1"))
+
+    def test_force_stop_regex(self):
+        self.assertTrue(self.dsim.FORCE_STOP_RE.search(
+            '12-16 00:44:26.437 1 2 I droidsim-ctl: request: am ["force-stop", "dev5650"]'))
+        self.assertIsNone(self.dsim.FORCE_STOP_RE.search('droidsim-ctl: request: am ["start", "-n", "a/.B"]'))
+
+
 if __name__ == "__main__":
     unittest.main()

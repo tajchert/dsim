@@ -49,7 +49,7 @@ stayed up (pass), `1` crash, `2` couldn't start, `3` ANR.
 
 ```sh
 export ANDROID_SERIAL=$(dsim start)
-dsim stop-app                                  # avoid the ~30 s install stall
+dsim stop-app                                  # quit the app (socket)
 ./gradlew :app:connectedDebugAndroidTest       # app and test APK share instance dev<PORT>
 ```
 
@@ -60,8 +60,8 @@ Skip tests droidsim can't run: `getprop ro.droidsim` returns `1` there, so use
 
 | Don't | Why | Do |
 |---|---|---|
-| `adb install` / `gradlew installDebug` while the app runs | stalls ~30 s, old process keeps running | `dsim deploy`, or `dsim stop-app` first |
-| `adb shell am force-stop` | ~30 s, no effect | `dsim stop-app` |
+| `adb install` / `gradlew installDebug` while the app runs | dsim 0.1.2+ devices: fine (<1 s). Devices not started by dsim: ~30 s stall, old process stays | `dsim deploy`, or `dsim stop-app` first |
+| `adb shell am force-stop` | dsim 0.1.2+ devices: quits the app. Otherwise ~30 s, no effect | `dsim stop-app` |
 | `adb shell input`, `screencap`, `uiautomator dump` | no-ops or unsupported | `dsim tap/type/key/shot/ui` |
 | `adb shell 'a; b'`, `sh -c`, `pidof`, `run-as`, `am start -D` | unsupported | one command per `adb shell` |
 | Maestro, Appium, UI Automator 2 server | instrumentation kills the app (one app per process) | dsim UI commands |
@@ -81,10 +81,12 @@ performance numbers, and the final pre-release smoke. Platform `LocationManager`
 
 1. `dsim studio` (or Tools > External Tools > dsim studio) starts **droidsim (127.0.0.1:5600)**. It shows in
    Studio's device menu, and the app opens in its own window.
-2. Run works, but if the app is already open Studio's force-stop and install stall ~60 s. `dsim setup` adds
-   the External Tool `dsim stop-app`; add it once per project under Run configuration > Before launch.
-   droidsim rejects Studio's `am start --splashscreen-show-icon` and the app quits at once; devices started
-   by dsim 0.1.1+ relaunch it without the flag (restart an older 5600 device: `dsim stop 5600; dsim studio`).
+2. Run, Stop and installs over a running app work: droidsim's own `am force-stop` stops nothing and stalls
+   adb ~30 s, so the device's dsim supervisor quits the app over the socket instead. It also relaunches
+   Studio's `am start --splashscreen-show-icon` (rejected by droidsim) without the flag, and when you close
+   the app window it briefly reconnects 5600 so Studio's Run session ends. Needs a device started by
+   dsim 0.1.2+ (restart an older one: `dsim stop 5600; dsim studio`). The External Tool `dsim stop-app`
+   still works as a Before launch step but is no longer needed.
 3. Logcat works (filter by tag or text; `package:mine` may stay empty). Apply Changes, Layout Inspector and
    Attach Debugger over adb don't.
 4. Debugging: `dsim app-debug.apk --debug --window --instance dbg` (`--debug=suspend` waits), then a

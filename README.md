@@ -7,9 +7,9 @@ APK natively as a host process. A device costs ~0.5 GB and starts in ~1 s, versu
 so every agent can have its own. dsim is the missing glue that makes it practical:
 
 - **One device per agent:** `dsim start` gives each its own `127.0.0.1:PORT`.
-- **Fast installs:** `dsim deploy app.apk` takes ~1.5 s (plain `adb install` over a running app stalls ~30 s).
+- **Fast installs:** `dsim deploy app.apk` takes ~1.5 s. dsim also fixes droidsim's 30 s stall when `adb install` or `am force-stop` hits a running app.
 - **UI control:** `dsim ui`, `tap`, `type`, `wait`, `shot` (`adb shell input`, `screencap`, Maestro don't work on droidsim).
-- **Android Studio:** the device shows up in the device menu; External Tools fix the Run stall.
+- **Android Studio:** the device shows up in the device menu; Run, Stop and closing the app window work.
 - **Agent instructions:** a skill and a short note for Claude Code, Codex and Gemini CLI.
 
 > Unofficial, not affiliated with Google. Built on droidsim's undocumented control socket, tested on Android CLI
@@ -39,7 +39,7 @@ dsim stop
 ```
 
 Android Studio: `dsim studio` (or Tools > External Tools > dsim studio), then pick **droidsim (127.0.0.1:5600)** and
-press Run. Once per project, add the `dsim stop-app` External Tool under Run configuration > Before launch.
+press Run.
 
 `dsim help` lists all commands.
 
