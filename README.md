@@ -1,6 +1,6 @@
 # dsim
 
-A small helper that makes [droidsim](https://developer.android.com/tools/agents) (`android apksim`, the native Android runtime in Google's Android CLI) usable from coding agents and Android Studio.
+A small helper that makes droidsim (`android apksim`, the native Android runtime in Google's [Android CLI](https://developer.android.com/tools/agents)) usable from coding agents and Android Studio.
 
 dsim is unofficial and not affiliated with Google. It uses droidsim's undocumented control socket and was tested on Android CLI `1.1.17205650` only. Any `android update` can break it. Run `dsim doctor` after an update.
 
@@ -147,8 +147,9 @@ Instances
 Setup (re-run after `brew upgrade dsim`)
   setup [--studio] [--agents] [--dry-run]
                               Android Studio External Tools (every installed version) and
-                              agent skill + a short note in ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md,
-                              ~/.gemini/GEMINI.md (only for tools you have). Default: both.
+                              agent skill (~/.agents/skills, ~/.claude/skills) + a short note in
+                              ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md, ~/.gemini/GEMINI.md (only for
+                              tools you have). Default: both.
   setup --project DIR         add the short note to DIR/AGENTS.md (or CLAUDE.md / GEMINI.md if no AGENTS.md)
   setup --remove              undo everything setup added
 
