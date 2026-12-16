@@ -691,6 +691,8 @@ class DeviceSettingsTests(TmpHomeCase):
         self.assertEqual(sc("location", {"kind": "off"}), ["location disable"])
         self.assertEqual(sc("location", {"kind": "set", "args": [52.2297, 21.0122]}),
                          ["location enable", "location set 52.2297 21.0122"])
+        self.assertEqual(sc("location", {"kind": "set", "args": [-33.8568123, 151.2153456]}),
+                         ["location enable", "location set -33.8568123 151.2153456"])
         self.assertEqual(sc("location", {"kind": "route", "points": "1,2,0;3,4,5", "loop": True}),
                          ["location enable", "location route loop 1,2,0;3,4,5"])
 

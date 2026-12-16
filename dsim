@@ -696,7 +696,7 @@ def setting_commands(key, value):
             return ["location disable"]
         cmds = ["location enable"]
         if kind == "set":
-            cmds.append("location set " + " ".join(f"{x:g}" for x in value["args"]))
+            cmds.append("location set " + " ".join(f"{x:.10g}" for x in value["args"]))
         elif kind == "route":
             cmds.append("location route " + ("loop " if value.get("loop") else "") + value["points"])
         return cmds
@@ -786,7 +786,7 @@ def cmd_location(port, rest):
         set_setting(port, "location", None)
         if app_running(port):
             ctl(port, "location enable")
-            ctl(port, "location set %g %g" % DEFAULT_LOCATION)
+            ctl(port, "location set %.10g %.10g" % DEFAULT_LOCATION)
         return
     if sub == "route":
         args = rest[1:]
@@ -902,7 +902,7 @@ def cmd_device(port, rest):
         save_settings(port, {})
         if app_running(port):
             for c in ("rotate 0", "resize %d %d" % DEFAULT_PX, "night no", "location enable",
-                      "location set %g %g" % DEFAULT_LOCATION, "sensor pose portrait"):
+                      "location set %.10g %.10g" % DEFAULT_LOCATION, "sensor pose portrait"):
                 try:
                     ctl(port, c, timeout=10)
                 except (SockError, OSError):
