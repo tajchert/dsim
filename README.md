@@ -19,7 +19,7 @@ so every agent can have its own. asim is the missing glue that makes it practica
 - **Agent instructions:** a skill and a short note for Claude Code, Codex and Gemini CLI.
 
 > Formerly `dsim` (renamed in 0.4.0 to match apksim's public name). To move over: `dsim setup --remove`,
-> `brew upgrade` (installs `asim`), then `asim setup`.
+> `brew trust --formula tajchert/tap/asim`, `brew update && brew migrate dsim`, then `asim setup`.
 >
 > Unofficial, not affiliated with Google. Built on apksim's undocumented control socket, tested on Android CLI
 > 1.1.17205650. An `android update` can break it: run `asim doctor`.
