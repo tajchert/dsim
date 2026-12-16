@@ -25,5 +25,6 @@ object DsimTabs {
         DisplayTab(project, controller),
         SensorsTab(project, controller),
         KeysTab(project, controller),
+        AppTab(project, controller),
     )
 }

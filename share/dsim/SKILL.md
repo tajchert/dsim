@@ -67,6 +67,18 @@ dsim state                                     # JSON: devices, running app, sav
 
 Density is fixed per device, so `size` presets keep the dp size, not the pixel count.
 
+## Saved app states
+
+```sh
+dsim snapshot save "Signed in" [PKG]           # copy the app's data (prefs, databases, files); --force overwrites
+dsim snapshot restore "Signed in" [PKG]        # put it back (any droidsim device with the app installed)
+dsim snapshot list [PKG] [--json]              # newest first
+dsim snapshot rename OLD NEW [PKG]; dsim snapshot delete NAME [PKG]
+```
+
+A running app is stopped and relaunched (`--no-launch` keeps it stopped). Stored in `~/.apksim/dsim/snapshots/`.
+Not included: Keystore keys, accounts, granted permissions. Restoring into a different build only warns.
+
 ## Instrumented tests
 
 ```sh

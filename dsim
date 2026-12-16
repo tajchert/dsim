@@ -475,21 +475,32 @@ def installed_apk(port, pkg):
     return None
 
 
+def pick_package(port, pkg, usage):
+    """(package, running package): PKG, else the running app, else the only installed app."""
+    running = running_package(port)
+    if pkg or running:
+        return pkg or running, running
+    pkgs = installed_packages(port)
+    if not pkgs:
+        die(f"{serial_of(port)}: no app installed")
+    if len(pkgs) > 1:
+        die(f"{serial_of(port)}: no app running and {len(pkgs)} installed; name one: {usage}\n  " + "\n  ".join(pkgs))
+    return pkgs[0], running
+
+
+def relaunch(port, pkg, t0, what):
+    apk = installed_apk(port, pkg)
+    _, act = badging(apk) if apk else (None, None)
+    if not act:
+        die(f"{what}, but can't find {pkg}'s launcher activity; start it from Studio or with dsim deploy")
+    launch(port, act if "/" in act else f"{pkg}/{act}", t0)
+
+
 def clear_app(port, pkg=None, launch_after=None):
     """Wipe an app's data (pm clear), like a fresh install. Relaunches it if it was running (or launch_after)."""
     serial = serial_of(port)
     t0 = time.time()
-    running = running_package(port)
-    if not pkg:
-        pkg = running
-    if not pkg:
-        pkgs = installed_packages(port)
-        if not pkgs:
-            die(f"{serial}: no app installed")
-        if len(pkgs) > 1:
-            die(f"{serial}: no app running and {len(pkgs)} installed; name one: dsim clear {port} PKG\n  "
-                + "\n  ".join(pkgs))
-        pkg = pkgs[0]
+    pkg, running = pick_package(port, pkg, f"dsim clear {port} PKG")
     if launch_after is None:
         launch_after = running == pkg
     if running == pkg:
@@ -499,11 +510,233 @@ def clear_app(port, pkg=None, launch_after=None):
         die(f"pm clear {pkg} failed: {(r.stdout + r.stderr).strip()[-300:]}")
     print(f"{serial}: cleared {pkg} data", file=sys.stderr if launch_after else sys.stdout)
     if launch_after:
-        apk = installed_apk(port, pkg)
-        _, act = badging(apk) if apk else (None, None)
-        if not act:
-            die(f"cleared, but can't find {pkg}'s launcher activity; start it from Studio or with dsim deploy")
-        launch(port, act if "/" in act else f"{pkg}/{act}", t0)
+        relaunch(port, pkg, t0, "cleared")
+
+
+# ---------------------------------------------------------------- app data snapshots
+# droidsim has no snapshot command, but an instance's app data is plain host directories (dataDir and deDataDir
+# from data/system/packages.json, plus sdcard/Android/data/PKG). A snapshot copies them while the app is stopped;
+# restore swaps them back. Stored per package, so any device with the app installed can restore it.
+
+SNAP_DIR = os.path.join(STATE_DIR, "snapshots")
+SNAP_NAME = re.compile(r"^[^\W_][\w .,+()'-]{0,63}$")
+SNAP_SKIP = ("cache", "code_cache")
+
+
+def check_snap_name(name):
+    if not name or not SNAP_NAME.match(name) or name.strip() != name:
+        die(f"bad snapshot name {name!r}: letters, digits, spaces and . , + ( ) ' - _ (max 64)")
+    return name
+
+
+def package_info(port, pkg):
+    """droidsim's package record (dataDir, deDataDir, versionCode, ...) or None if not installed."""
+    try:
+        with open(os.path.join(RUN_DIR, f"dev{port}", "data", "system", "packages.json")) as f:
+            pkgs = json.load(f).get("packages", [])
+    except (OSError, ValueError):
+        return None
+    return next((p for p in pkgs if p.get("packageName") == pkg), None)
+
+
+def app_dirs(port, info):
+    """[(key, host dir)] holding the app's state on PORT."""
+    root = os.path.join(RUN_DIR, f"dev{port}")
+    pkg = info["packageName"]
+    dirs = [("data", info.get("dataDir") or f"/data/data/{pkg}"),
+            ("de", info.get("deDataDir") or f"/data/user_de/0/{pkg}"),
+            ("ext", f"/sdcard/Android/data/{pkg}")]
+    out = []
+    for key, dev_path in dirs:
+        host = os.path.realpath(os.path.join(root, dev_path.lstrip("/")))
+        if not host.startswith(os.path.realpath(root) + os.sep) or os.path.basename(host) != pkg:
+            die(f"unexpected data dir for {pkg}: {dev_path}")
+        out.append((key, host))
+    return out
+
+
+def copy_tree(src, dst, skip_top=()):
+    """Copy a directory. On macOS an APFS clone (cp -c): ~10 ms and no extra disk until files change."""
+    if sys.platform == "darwin" and subprocess.run(["/bin/cp", "-cRp", src, dst], capture_output=True).returncode == 0:
+        for n in skip_top:
+            shutil.rmtree(os.path.join(dst, n), ignore_errors=True)
+        return
+    shutil.rmtree(dst, ignore_errors=True)
+    shutil.copytree(src, dst, symlinks=True, ignore=lambda d, names: [n for n in names if d == src and n in skip_top])
+
+
+def snap_path(pkg, name):
+    return os.path.join(SNAP_DIR, pkg, name)
+
+
+def dir_size(path):
+    total = 0
+    for d, _, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.lstat(os.path.join(d, f)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def snapshots(pkg=None):
+    """Saved snapshots (meta dicts), newest first."""
+    out = []
+    pkgs = [pkg] if pkg else (sorted(os.listdir(SNAP_DIR)) if os.path.isdir(SNAP_DIR) else [])
+    for p in pkgs:
+        base = os.path.join(SNAP_DIR, p)
+        for name in (sorted(os.listdir(base)) if os.path.isdir(base) else []):
+            try:
+                with open(os.path.join(base, name, "meta.json")) as f:
+                    meta = json.load(f)
+            except (OSError, ValueError):
+                continue
+            meta.update(name=name, package=p)
+            out.append(meta)
+    return sorted(out, key=lambda m: m.get("created", 0), reverse=True)
+
+
+def find_snapshot(name, pkg=None, prefer=None):
+    """(pkg, meta) of snapshot NAME; PKG narrows it, PREFER breaks ties."""
+    hits = [m for m in snapshots(pkg) if m["name"] == name]
+    if len(hits) > 1:
+        hits = [m for m in hits if m["package"] == prefer] or hits
+    if not hits:
+        die(f"no snapshot {name!r}" + (f" for {pkg}" if pkg else "") + " (dsim snapshot list)")
+    if len(hits) > 1:
+        die(f"snapshot {name!r} exists for " + ", ".join(m["package"] for m in hits) + "; add the package name")
+    return hits[0]["package"], hits[0]
+
+
+def snapshot_save(port, name, pkg=None, launch_after=None, force=False):
+    check_snap_name(name)
+    serial = serial_of(port)
+    t0 = time.time()
+    pkg, running = pick_package(port, pkg, f"dsim snapshot {port} save NAME PKG")
+    info = package_info(port, pkg) or die(f"{pkg} is not installed on {serial}")
+    dest = snap_path(pkg, name)
+    if os.path.exists(dest) and not force:
+        die(f"snapshot {name!r} of {pkg} exists; pick another name or add --force to replace it")
+    if launch_after is None:
+        launch_after = running == pkg
+    if running == pkg:
+        stop_app(port)      # quitting flushes prefs/databases; copying a live SQLite file can tear it
+    tmp = f"{dest}.tmp-{os.getpid()}"
+    shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(tmp)
+    try:
+        for key, src in app_dirs(port, info):
+            if os.path.isdir(src):
+                copy_tree(src, os.path.join(tmp, key), SNAP_SKIP)
+        meta = {"created": int(time.time() * 1000), "versionName": info.get("versionName"),
+                "versionCode": info.get("versionCode"), "apkSha256": info.get("apkSha256"),
+                "label": info.get("label"), "fromPort": port, "size": dir_size(tmp)}
+        with open(os.path.join(tmp, "meta.json"), "w") as f:
+            json.dump(meta, f, indent=1)
+        if os.path.exists(dest):
+            shutil.rmtree(dest)
+        os.replace(tmp, dest)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print(f"{serial}: saved {pkg} data as {name!r} ({meta['size'] / 1e6:.1f} MB)",
+          file=sys.stderr if launch_after else sys.stdout)
+    if launch_after:
+        relaunch(port, pkg, t0, "saved")
+
+
+def snapshot_restore(port, name, pkg=None, launch_after=None):
+    serial = serial_of(port)
+    t0 = time.time()
+    running = running_package(port)
+    pkg, meta = find_snapshot(name, pkg, prefer=running)
+    info = package_info(port, pkg) or die(f"{pkg} is not installed on {serial}; install it first, then restore")
+    if launch_after is None:
+        launch_after = running == pkg
+    if running == pkg:
+        stop_app(port)
+    src = snap_path(pkg, name)
+    dirs = app_dirs(port, info)
+    # Stage every folder next to its target first, so a failed copy leaves the app's data as it was.
+    staged = []
+    try:
+        for key, dst in dirs:
+            stage = f"{dst}.dsim-restore"
+            shutil.rmtree(stage, ignore_errors=True)
+            if os.path.isdir(os.path.join(src, key)):
+                copy_tree(os.path.join(src, key), stage)
+            elif key != "ext":
+                os.makedirs(stage)
+            else:
+                stage = None
+            if stage and key != "ext":
+                for sub in SNAP_SKIP:
+                    os.makedirs(os.path.join(stage, sub), exist_ok=True)
+            staged.append((dst, stage))
+    except BaseException:
+        for _, stage in staged:
+            if stage:
+                shutil.rmtree(stage, ignore_errors=True)
+        raise
+    for dst, stage in staged:
+        if os.path.islink(dst):
+            os.unlink(dst)
+        elif os.path.isdir(dst):
+            shutil.rmtree(dst)
+        if stage:
+            os.replace(stage, dst)
+    note = ""
+    if meta.get("versionCode") not in (None, info.get("versionCode")):
+        note = f" (saved from {meta.get('versionName')} ({meta.get('versionCode')}), installed " \
+               f"{info.get('versionName')} ({info.get('versionCode')}))"
+    elif meta.get("apkSha256") and info.get("apkSha256") and meta["apkSha256"] != info["apkSha256"]:
+        note = " (saved from another build of the app; it reads the data like after an update)"
+    print(f"{serial}: restored {pkg} data from {name!r}{note}", file=sys.stderr if launch_after else sys.stdout)
+    if launch_after:
+        relaunch(port, pkg, t0, "restored")
+
+
+def cmd_snapshot(args):
+    flags = {a for a in args if a.startswith("--")}
+    rest = [a for a in args if not a.startswith("--")]
+    unknown = flags - {"--launch", "--no-launch", "--force", "--json"}
+    if unknown:
+        die(f"unknown option {sorted(unknown)[0]}; see dsim help")
+    port = resolve_port(rest.pop(0)) if rest and port_like(rest[0]) else None
+    sub = rest.pop(0) if rest else "list"
+    launch_after = True if "--launch" in flags else False if "--no-launch" in flags else None
+    need = {"save": 1, "restore": 1, "delete": 1, "rename": 2, "list": 0}
+    if sub not in need or len(rest) < need[sub] or len(rest) > need[sub] + 1:
+        die("snapshot [PORT] save NAME [PKG] | restore NAME [PKG] | list [PKG] | rename OLD NEW [PKG] | delete NAME [PKG]")
+    pkg = rest[need[sub]] if len(rest) > need[sub] else None
+    if sub == "save":
+        snapshot_save(port or resolve_port(None), rest[0], pkg, launch_after, force="--force" in flags)
+    elif sub == "restore":
+        snapshot_restore(port or resolve_port(None), rest[0], pkg, launch_after)
+    elif sub == "list":
+        snaps = snapshots(pkg)
+        if "--json" in flags:
+            print(json.dumps(snaps))
+            return
+        if not snaps:
+            print("no snapshots" + (f" for {pkg}" if pkg else "") + "; save one: dsim snapshot save NAME")
+        for m in snaps:
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(m.get("created", 0) / 1000))
+            print(f"{m['name']:24} {m['package']:32} {when}  {m.get('versionName') or '?':10} "
+                  f"{m.get('size', 0) / 1e6:6.1f} MB")
+    elif sub == "rename":
+        new = check_snap_name(rest[1])
+        pkg, _ = find_snapshot(rest[0], pkg)
+        if os.path.exists(snap_path(pkg, new)):
+            die(f"snapshot {new!r} of {pkg} already exists")
+        os.rename(snap_path(pkg, rest[0]), snap_path(pkg, new))
+        print(f"renamed {pkg} snapshot {rest[0]!r} to {new!r}")
+    elif sub == "delete":
+        pkg, _ = find_snapshot(rest[0], pkg)
+        shutil.rmtree(snap_path(pkg, rest[0]))
+        if not os.listdir(os.path.join(SNAP_DIR, pkg)):
+            os.rmdir(os.path.join(SNAP_DIR, pkg))
+        print(f"deleted {pkg} snapshot {rest[0]!r}")
 
 
 # ---------------------------------------------------------------- UI helpers
@@ -1280,6 +1513,12 @@ Apps
                               wipe the app's data, like a fresh install (onboarding again); restarts it if
                               it was running. PKG defaults to the running app, or the only installed one
   apps [PORT]                 installed apps (package names)
+  snapshot [PORT] save NAME [PKG] [--force]
+                              save the app's data (prefs, databases, files) under NAME; restarts the app
+                              if it was running. Stored per app in ~/.apksim/dsim/snapshots
+  snapshot [PORT] restore NAME [PKG]
+                              put saved data back (any device with the app installed)
+  snapshot list [PKG] [--json] | rename OLD NEW [PKG] | delete NAME [PKG]
   logcat [PORT] [ARGS...]     adb logcat on the instance (e.g. -d -t 200 '*:E')
 
 UI (control socket, ms per call)
@@ -1311,10 +1550,13 @@ Anything else is passed to: android --no-metrics apksim -- ...
 Tested on Android CLI {TESTED_CLI}."""
 
 
+def port_like(a):
+    return (a.isdigit() and len(a) >= 4) or a.startswith(("127.0.0.1:", "dev"))
+
+
 def pop_port(args, need_more=0):
     """Take a leading PORT-like arg if present (and enough args remain)."""
-    if args and len(args) > need_more and (args[0].isdigit() or args[0].startswith(("127.0.0.1:", "dev"))) \
-            and not (args[0].isdigit() and len(args[0]) < 4):
+    if args and len(args) > need_more and port_like(args[0]):
         return resolve_port(args.pop(0)), args
     return resolve_port(None), args
 
@@ -1424,6 +1666,8 @@ def main(argv):
                 die("clear [PORT] [PKG] [--launch|--no-launch]")
             clear_app(port, names[0] if names else None,
                       True if "--launch" in flags else False if "--no-launch" in flags else None)
+        elif cmd in ("snapshot", "snap"):
+            cmd_snapshot(args)
         elif cmd == "apps":
             port, _ = pop_port(args)
             print("\n".join(installed_packages(port)))

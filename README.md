@@ -41,6 +41,7 @@ dsim deploy app/build/outputs/apk/debug/app-debug.apk
 dsim ui                                # what's on screen
 dsim tap "Sign in"; dsim type "hello"; dsim wait "Welcome"
 dsim clear                             # wipe app data, restart fresh (onboarding again)
+dsim snapshot save "Signed in"         # save app data; later: dsim snapshot restore "Signed in"
 dsim shot screen.png
 dsim stop
 ```
@@ -76,6 +77,8 @@ Extended Controls, but changes apply in under a second, without restarting the d
   accelerometer, gyroscope and light values.
 - **Clear app data:** one click (with confirmation) wipes the app's data and restarts it as a fresh install, so the
   onboarding and sign-in show again.
+- **Saved app states:** save the app's data (for example a signed-in user) under a name, then restore, rename or
+  delete it from a list. Restoring takes about a second, so you skip the sign-in after every clear.
 - **Keys and input:** Back, Home and Recents, a D-pad, Enter, Tab, Esc, Delete, volume and power. You can also type
   text into the app or take a screenshot and copy or save it.
 - **Remembered:** settings are kept per device and re-applied on every Run, and the same settings work from the CLI.

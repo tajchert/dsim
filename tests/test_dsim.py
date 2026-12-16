@@ -3,7 +3,9 @@ import contextlib
 import importlib.machinery
 import importlib.util
 import io
+import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -770,6 +772,93 @@ class ClearAppTests(TmpHomeCase):
         self.assertIsNotNone(launched)
         with self.assertRaises(SystemExit):
             self.run_clear(running=None, pm_out="Failed\n")
+
+
+class SnapshotTests(TmpHomeCase):
+    """dsim snapshot: copy the app's host data dirs, restore with staging, rename, delete."""
+    PKG = "com.a"
+
+    def setUp(self):
+        super().setUp()
+        root = os.path.join(self.home, ".apksim", "run", "dev5602")
+        self.data = os.path.join(root, "data", "data", self.PKG)
+        self.de = os.path.join(root, "data", "user_de", "0", self.PKG)
+        for d in (self.data, self.de):
+            os.makedirs(os.path.join(d, "cache"))
+        self.write("shared_prefs/p.xml", "logged-in")
+        self.write("cache/big.bin", "x")
+        self.info = {"packageName": self.PKG, "dataDir": f"/data/data/{self.PKG}",
+                     "deDataDir": f"/data/user_de/0/{self.PKG}", "versionCode": 1, "versionName": "1.0",
+                     "apkSha256": "aa"}
+        os.makedirs(os.path.join(root, "data", "system"))
+        self.write_info()
+        for name, kw in (("running_package", {"return_value": None}), ("stop_app", {}), ("relaunch", {}),
+                         ("installed_packages", {"return_value": [self.PKG]})):
+            p = mock.patch.object(self.dsim, name, **kw)
+            setattr(self, name, p.start())
+            self.addCleanup(p.stop)
+
+    def write_info(self):
+        path = os.path.join(self.home, ".apksim", "run", "dev5602", "data", "system", "packages.json")
+        with open(path, "w") as f:
+            json.dump({"packages": [self.info]}, f)
+
+    def write(self, rel, text):
+        os.makedirs(os.path.dirname(os.path.join(self.data, rel)), exist_ok=True)
+        with open(os.path.join(self.data, rel), "w") as f:
+            f.write(text)
+
+    def cli(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            self.dsim.cmd_snapshot(list(args))
+        return out.getvalue()
+
+    def test_save_clear_restore(self):
+        self.cli("5602", "save", "Logged in")
+        snap = os.path.join(self.home, ".apksim", "dsim", "snapshots", self.PKG, "Logged in")
+        self.assertTrue(os.path.exists(os.path.join(snap, "data", "shared_prefs", "p.xml")))
+        self.assertFalse(os.path.exists(os.path.join(snap, "data", "cache")))
+        shutil.rmtree(self.data)
+        os.makedirs(self.data)
+        self.write("shared_prefs/p.xml", "fresh")
+        self.cli("5602", "restore", "Logged in")
+        with open(os.path.join(self.data, "shared_prefs", "p.xml")) as f:
+            self.assertEqual(f.read(), "logged-in")
+        self.assertTrue(os.path.isdir(os.path.join(self.data, "cache")))
+        self.assertFalse(os.path.exists(self.data + ".dsim-restore"))
+        self.relaunch.assert_not_called()
+
+    def test_running_app_is_stopped_and_relaunched(self):
+        self.running_package.return_value = self.PKG
+        self.cli("5602", "save", "s1")
+        self.stop_app.assert_called_once()
+        self.relaunch.assert_called_once()
+        self.cli("5602", "restore", "s1", "--no-launch")
+        self.assertEqual(self.relaunch.call_count, 1)
+
+    def test_list_rename_delete_and_guards(self):
+        self.cli("5602", "save", "one")
+        with self.assertRaises(SystemExit):
+            self.cli("5602", "save", "one")
+        self.cli("5602", "save", "one", "--force")
+        for bad in ("../x", "a/b", " lead", ""):
+            with self.assertRaises(SystemExit):
+                self.dsim.check_snap_name(bad)
+        self.cli("rename", "one", "two")
+        listed = json.loads(self.cli("list", "--json"))
+        self.assertEqual([(m["name"], m["package"]) for m in listed], [("two", self.PKG)])
+        self.cli("delete", "two")
+        self.assertEqual(json.loads(self.cli("list", "--json")), [])
+        with self.assertRaises(SystemExit):
+            self.cli("5602", "restore", "two")
+
+    def test_restore_needs_the_app_installed(self):
+        self.cli("5602", "save", "s")
+        self.info["packageName"] = "other"
+        self.write_info()
+        with self.assertRaises(SystemExit):
+            self.cli("5602", "restore", "s")
 
 
 if __name__ == "__main__":
