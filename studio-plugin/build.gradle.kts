@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "dev.tajchert.dsim"
-version = "0.3.0"
+version = "0.3.1"
 
 kotlin { jvmToolchain(21) }
 

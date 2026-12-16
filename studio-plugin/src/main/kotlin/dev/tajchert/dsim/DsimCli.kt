@@ -41,7 +41,7 @@ object DsimCli {
     }
 
     /** Oldest dsim with everything the plugin calls (`dsim state`). */
-    const val MIN_VERSION = "0.3.0"
+    const val MIN_VERSION = "0.3.1"
 
     /** "0.2.0" from `dsim --version`, or null. Blocking. */
     fun version(): String? = run(listOf("--version"), 5_000).takeIf { it.ok }?.stdout?.trim()?.removePrefix("dsim ")

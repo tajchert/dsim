@@ -48,7 +48,8 @@ class DsimCliVersionTest {
     @Test
     fun versionCheck() {
         assertTrue(DsimCli.isTooOld("0.2.0"))
-        assertFalse(DsimCli.isTooOld("0.3.0"))
+        assertTrue(DsimCli.isTooOld("0.3.0"))
+        assertFalse(DsimCli.isTooOld("0.3.1"))
         assertFalse(DsimCli.isTooOld("0.10.1"))
         assertFalse(DsimCli.isTooOld("1.0"))
     }

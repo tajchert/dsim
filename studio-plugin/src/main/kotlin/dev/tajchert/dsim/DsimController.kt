@@ -40,6 +40,9 @@ class DsimController(private val project: Project, private val scope: CoroutineS
     @Volatile var selectedPort: Int? = null
         private set
 
+    /** Last app package seen running per port, so "Clear App Data" knows its target after the app stopped. EDT only. */
+    val lastPackages = mutableMapOf<Int, String>()
+
     val selected: DeviceState? get() = snapshot.device(selectedPort)
 
     /** Set when the last poll failed (dsim missing, bad output); shown by the tool window. */
@@ -129,6 +132,7 @@ class DsimController(private val project: Project, private val scope: CoroutineS
                 else -> null
             }
             snapshot = next ?: DsimSnapshot.EMPTY
+            snapshot.devices.forEach { d -> d.app?.substringBefore('/')?.let { lastPackages[d.port] = it } }
             if (snapshot.device(selectedPort) == null) {
                 // Prefer the Studio device, then any device with an app, then any.
                 selectedPort = (snapshot.devices.firstOrNull { it.isStudio && it.appRunning }

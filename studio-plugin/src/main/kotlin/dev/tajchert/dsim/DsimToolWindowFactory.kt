@@ -45,6 +45,7 @@ class DsimToolWindowFactory : ToolWindowFactory, DumbAware {
                 }
             },
             action("Stop App", AllIcons.Actions.Suspend) { controller.run("stop-app") },
+            action("Clear App Data", AllIcons.Actions.GC) { ClearAppData.start(project, controller) },
             action("Reset Device Settings", AllIcons.General.Reset) {
                 val d = controller.selected ?: return@action
                 if (Messages.showOkCancelDialog(project,

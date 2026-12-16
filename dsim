@@ -23,7 +23,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 TESTED_CLI = "1.1.17205650"
 STUDIO_PORT = 5600
 AGENT_PORTS = range(5602, 5700, 2)
@@ -433,13 +433,77 @@ def deploy(port, apks, activity=None, fresh=False, no_launch=False):
         die("no launchable activity found; pass --activity pkg/.Activity")
     if "/" not in component:
         component = f"{pkg}/{component}"
-    r = adb(serial, "shell", "am", "start", "-W", "-n", component, timeout=60)
+    launch(port, component, t0)
+
+
+def launch(port, component, t0):
+    r = adb(serial_of(port), "shell", "am", "start", "-W", "-n", component, timeout=60)
     if "Error" in r.stdout or r.returncode != 0:
         die(f"am start failed: {(r.stdout + r.stderr).strip()}")
     drawn = wait_drawn(port)
     print(f"{component} {'drawn' if drawn else 'NOT drawn after 20 s'} ({time.time() - t0:.1f}s total)")
     if not drawn:
         sys.exit(1)
+
+
+def running_package(port):
+    """Package of the app running on PORT, or None."""
+    if not app_running(port):
+        return None
+    try:
+        ws = ctl_json(port, "windows").get("windows", [])
+    except (SockError, OSError, ValueError):
+        return None
+    act = next((w.get("activity") for w in ws if w.get("activity")), None)
+    return act.split("/")[0] if act else None
+
+
+def installed_packages(port):
+    """Third-party packages installed on PORT, sorted."""
+    r = adb(serial_of(port), "shell", "pm", "list", "packages", "-3", timeout=30)
+    return sorted(line.split(":", 1)[1].strip() for line in r.stdout.splitlines() if line.startswith("package:"))
+
+
+def installed_apk(port, pkg):
+    """Host path of PKG's base.apk inside the device's data dir (droidsim can't resolve launcher intents)."""
+    r = adb(serial_of(port), "shell", "pm", "path", pkg, timeout=30)
+    for line in r.stdout.splitlines():
+        if line.startswith("package:/data/"):
+            path = os.path.join(RUN_DIR, f"dev{port}", line[len("package:/"):].strip())
+            if os.path.exists(path):
+                return path
+    return None
+
+
+def clear_app(port, pkg=None, launch_after=None):
+    """Wipe an app's data (pm clear), like a fresh install. Relaunches it if it was running (or launch_after)."""
+    serial = serial_of(port)
+    t0 = time.time()
+    running = running_package(port)
+    if not pkg:
+        pkg = running
+    if not pkg:
+        pkgs = installed_packages(port)
+        if not pkgs:
+            die(f"{serial}: no app installed")
+        if len(pkgs) > 1:
+            die(f"{serial}: no app running and {len(pkgs)} installed; name one: dsim clear {port} PKG\n  "
+                + "\n  ".join(pkgs))
+        pkg = pkgs[0]
+    if launch_after is None:
+        launch_after = running == pkg
+    if running == pkg:
+        stop_app(port)
+    r = adb(serial, "shell", "pm", "clear", pkg, timeout=60)
+    if "Success" not in r.stdout:
+        die(f"pm clear {pkg} failed: {(r.stdout + r.stderr).strip()[-300:]}")
+    print(f"{serial}: cleared {pkg} data", file=sys.stderr if launch_after else sys.stdout)
+    if launch_after:
+        apk = installed_apk(port, pkg)
+        _, act = badging(apk) if apk else (None, None)
+        if not act:
+            die(f"cleared, but can't find {pkg}'s launcher activity; start it from Studio or with dsim deploy")
+        launch(port, act if "/" in act else f"{pkg}/{act}", t0)
 
 
 # ---------------------------------------------------------------- UI helpers
@@ -1212,6 +1276,10 @@ Apps
   deploy [PORT] APK... [--activity pkg/.Act] [--fresh] [--no-launch]
                               stop app via socket, install, launch, wait for first frame
   stop-app [PORT|--all]       stop the running app via socket
+  clear [PORT] [PKG] [--launch|--no-launch]
+                              wipe the app's data, like a fresh install (onboarding again); restarts it if
+                              it was running. PKG defaults to the running app, or the only installed one
+  apps [PORT]                 installed apps (package names)
   logcat [PORT] [ARGS...]     adb logcat on the instance (e.g. -d -t 200 '*:E')
 
 UI (control socket, ms per call)
@@ -1348,6 +1416,17 @@ def main(argv):
                 if not os.path.exists(a):
                     die(f"no such APK: {a}")
             deploy(port, apks, activity, fresh, no_launch)
+        elif cmd == "clear":
+            port, rest = pop_port(args)
+            flags = {a for a in rest if a.startswith("--")}
+            names = [a for a in rest if not a.startswith("--")]
+            if flags - {"--launch", "--no-launch"} or len(names) > 1:
+                die("clear [PORT] [PKG] [--launch|--no-launch]")
+            clear_app(port, names[0] if names else None,
+                      True if "--launch" in flags else False if "--no-launch" in flags else None)
+        elif cmd == "apps":
+            port, _ = pop_port(args)
+            print("\n".join(installed_packages(port)))
         elif cmd == "stop-app":
             ports = known_ports() if args == ["--all"] else [resolve_port(args[0] if args else None)]
             for p in ports:

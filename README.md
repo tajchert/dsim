@@ -40,6 +40,7 @@ export ANDROID_SERIAL=$(dsim start)    # own device, ~1 s
 dsim deploy app/build/outputs/apk/debug/app-debug.apk
 dsim ui                                # what's on screen
 dsim tap "Sign in"; dsim type "hello"; dsim wait "Welcome"
+dsim clear                             # wipe app data, restart fresh (onboarding again)
 dsim shot screen.png
 dsim stop
 ```
@@ -73,6 +74,8 @@ Extended Controls, but changes apply in under a second, without restarting the d
   import a GPX route and play it at walk, bike or car speed, with looping and a live marker.
 - **Sensors:** set the device pose (upright, landscape, flat, face down) and the light level, and watch live
   accelerometer, gyroscope and light values.
+- **Clear app data:** one click (with confirmation) wipes the app's data and restarts it as a fresh install, so the
+  onboarding and sign-in show again.
 - **Keys and input:** Back, Home and Recents, a D-pad, Enter, Tab, Esc, Delete, volume and power. You can also type
   text into the app or take a screenshot and copy or save it.
 - **Remembered:** settings are kept per device and re-applied on every Run, and the same settings work from the CLI.

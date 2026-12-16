@@ -31,6 +31,7 @@ run `dsim doctor`, and if it reports a changed protocol, stop and tell the user.
 export ANDROID_SERIAL=$(dsim start)            # ~1 s
 ./gradlew :app:assembleDebug -q
 dsim deploy app/build/outputs/apk/debug/app-debug.apk   # stop app, install, launch, wait for first frame
+dsim clear                                     # wipe app data (fresh install state: onboarding again), relaunch
 dsim ui                                        # on-screen nodes: w0 [l,t,r,b] Class #id "text" [flags]
 dsim tap "Sign in"                             # by text, content-desc, id or testTag
 dsim tap email_field && dsim type "a@b.c"      # tap the field first, then type

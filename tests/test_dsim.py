@@ -716,5 +716,61 @@ class DeviceSettingsTests(TmpHomeCase):
                          ["resize 2560 1600", "night yes", "sensor pose flat"])
 
 
+class ClearAppTests(TmpHomeCase):
+    """dsim clear: pick the package, pm clear, relaunch only what was running."""
+
+    def run_clear(self, running=None, installed=("com.a",), pkg=None, launch=None, pm_out="Success\n"):
+        calls = []
+
+        def fake_adb(serial, *args, **kw):
+            calls.append(args)
+            out = pm_out if args[:3] == ("shell", "pm", "clear") else \
+                "".join(f"package:{p}\n" for p in installed)
+            return mock.Mock(stdout=out, stderr="", returncode=0)
+
+        with mock.patch.object(self.dsim, "adb", side_effect=fake_adb), \
+                mock.patch.object(self.dsim, "running_package", return_value=running), \
+                mock.patch.object(self.dsim, "stop_app") as stop, \
+                mock.patch.object(self.dsim, "installed_apk", return_value="/x/base.apk"), \
+                mock.patch.object(self.dsim, "badging", return_value=("com.a", "com.a.Main")), \
+                mock.patch.object(self.dsim, "launch") as launch_mock, \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.dsim.clear_app(5602, pkg, launch)
+        clears = [c[3] for c in calls if c[:3] == ("shell", "pm", "clear")]
+        return clears, stop.called, launch_mock.call_args
+
+    def test_running_app_is_cleared_and_relaunched(self):
+        clears, stopped, launched = self.run_clear(running="com.a")
+        self.assertEqual(clears, ["com.a"])
+        self.assertTrue(stopped)
+        self.assertEqual(launched.args[1], "com.a/com.a.Main")
+
+    def test_only_installed_app_when_none_running(self):
+        clears, stopped, launched = self.run_clear(running=None)
+        self.assertEqual(clears, ["com.a"])
+        self.assertFalse(stopped)
+        self.assertIsNone(launched)
+
+    def test_several_installed_needs_a_name(self):
+        with self.assertRaises(SystemExit):
+            self.run_clear(running=None, installed=("com.a", "com.b"))
+        clears, _, _ = self.run_clear(running=None, installed=("com.a", "com.b"), pkg="com.b")
+        self.assertEqual(clears, ["com.b"])
+
+    def test_other_app_running_is_left_alone(self):
+        clears, stopped, launched = self.run_clear(running="com.other", pkg="com.a")
+        self.assertEqual(clears, ["com.a"])
+        self.assertFalse(stopped)
+        self.assertIsNone(launched)
+
+    def test_flags_and_failure(self):
+        _, _, launched = self.run_clear(running="com.a", launch=False)
+        self.assertIsNone(launched)
+        _, _, launched = self.run_clear(running=None, launch=True)
+        self.assertIsNotNone(launched)
+        with self.assertRaises(SystemExit):
+            self.run_clear(running=None, pm_out="Failed\n")
+
+
 if __name__ == "__main__":
     unittest.main()
