@@ -860,6 +860,146 @@ class SnapshotTests(TmpHomeCase):
         with self.assertRaises(SystemExit):
             self.cli("5602", "restore", "s")
 
+    def test_failed_copy_leaves_no_staging_dir(self):
+        self.cli("5602", "save", "s")
+        real = self.dsim.copy_tree
+        calls = []
+
+        def flaky(src, dst):
+            calls.append(dst)
+            if len(calls) == 2:
+                raise OSError("disk full")
+            return real(src, dst)
+        with mock.patch.object(self.dsim, "copy_tree", flaky), self.assertRaises(OSError):
+            self.cli("5602", "restore", "s", "--no-launch")
+        for d in (self.data, self.de):
+            self.assertFalse(os.path.exists(d + ".dsim-restore"), d)
+
+
+class ReviewFixTests(TmpHomeCase):
+    def test_read_pid_requires_supervisor_command_line(self):
+        os.makedirs(self.dsim.STATE_DIR)
+        write(self.dsim.pidfile(5602), str(os.getpid()))
+
+        def ps(out):
+            return mock.Mock(stdout=out)
+        with mock.patch.object(self.dsim.subprocess, "run", return_value=ps("/bin/vim notes.txt\n")):
+            self.assertIsNone(self.dsim.read_pid(5602))
+        with mock.patch.object(self.dsim.subprocess, "run", return_value=ps("python3 dsim _supervise 5604 x\n")):
+            self.assertIsNone(self.dsim.read_pid(5602))
+        with mock.patch.object(self.dsim.subprocess, "run",
+                               return_value=ps("python3 /x/dsim _supervise 5602 android adbd\n")):
+            self.assertEqual(self.dsim.read_pid(5602), os.getpid())
+
+    def test_all_skips_studio_port(self):
+        stopped = []
+        with mock.patch.object(self.dsim, "known_ports", return_value=[5600, 5602]), \
+                mock.patch.object(self.dsim, "stop", side_effect=stopped.append), \
+                mock.patch.object(self.dsim, "stop_app", side_effect=lambda p: stopped.append(("app", p)) or True), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.dsim.main(["stop", "--all"])
+            self.dsim.main(["stop-app", "--all"])
+            self.assertEqual(stopped, [5602, ("app", 5602)])
+            self.dsim.main(["stop", "5600"])
+        self.assertEqual(stopped[-1], 5600)
+
+    def test_port_like(self):
+        for ok in ("5600", "5602", "5698", "127.0.0.1:5602", "dev5602"):
+            self.assertTrue(self.dsim.port_like(ok), ok)
+        for bad in ("1000", "2000", "540", "56000", "dev.foo.app", "devx", "com.a.b", "abc", "-5"):
+            self.assertFalse(self.dsim.port_like(bad), bad)
+
+    def test_remove_block_without_block_is_unchanged(self):
+        for text in ("", "no trailing newline", "a\n\n\n", "# x\n\nkeep\n\n"):
+            self.assertEqual(self.dsim.remove_block(text), text)
+
+    def test_orphan_begin_marker_does_not_swallow_user_text(self):
+        b = self.dsim.BEGIN
+        text = f"{b}\nold orphan\nUSER TEXT\n\n" + self.dsim.upsert_block("", "note\n")
+        out = self.dsim.remove_block(text)
+        self.assertIn("USER TEXT", out)
+        self.assertNotIn("note", out)
+
+    def test_rejected_am_args_uses_latest_launch_only(self):
+        bad = 'droidsim-ctl: request: am ["start", "-n", "a/.M", "--splashscreen-show-icon"]\n' \
+              'droidsim-ctl: request: quit\n'
+        good = 'droidsim-ctl: request: am ["start", "-n", "a/.M"]\n'
+        path = os.path.join(self.home, "a.log")
+        write(path, bad + good + "droidsim-ctl: request: quit\n")
+        self.assertIsNone(self.dsim.rejected_am_args(path))
+        write(path, good + bad)
+        self.assertEqual(self.dsim.rejected_am_args(path), ["start", "-n", "a/.M"])
+
+    def test_route_errors_are_clean(self):
+        gpx = os.path.join(self.home, "bad.gpx")
+        write(gpx, "<gpx><trkpt")
+        one = os.path.join(self.home, "one.gpx")
+        write(one, '<gpx><trkpt lat="1" lon="2"/></gpx>')
+        for argv in (["1,2"], [one], [gpx], [os.path.join(self.home, "missing.gpx")],
+                     ["1,2;3,4", "--speed"], ["1,2;3,4", "--speed", "fast"], ["1,2;3,4", "--speed", "0"]):
+            with mock.patch.object(self.dsim, "set_setting"), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                with self.assertRaises(SystemExit, msg=argv):
+                    self.dsim.cmd_location(5602, ["route", *argv])
+            self.assertIn("dsim: location route", err.getvalue(), argv)
+
+    def test_wait_and_deploy_argument_errors_are_clean(self):
+        for argv in (["wait", "5602", "Hello", "1.2.3"], ["deploy", "5602", "a.apk", "--activity"]):
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                with self.assertRaises(SystemExit, msg=argv):
+                    self.dsim.main(argv)
+            self.assertIn("dsim: ", err.getvalue())
+            self.assertNotIn("Traceback", err.getvalue())
+
+    def test_ctl_timeout_and_socket_errors_raise_sockerror(self):
+        s = mock.Mock()
+        s.recv.side_effect = socket.timeout()
+        with mock.patch.object(self.dsim.socket, "socket", return_value=s):
+            with self.assertRaises(self.dsim.SockError):
+                self.dsim.ctl(5602, "ping", timeout=1)
+        s.recv.side_effect = ConnectionResetError("reset")
+        with mock.patch.object(self.dsim.socket, "socket", return_value=s):
+            with self.assertRaises(self.dsim.SockError):
+                self.dsim.ctl(5602, "ping")
+
+    def test_state_has_sensors_text_or_null(self):
+        def fake(raw):
+            def ctl(port, line, timeout=15):
+                if line == "sensor list":
+                    if raw is None:
+                        raise self.dsim.SockError("boom")
+                    return raw
+                if line == "night":
+                    return b"Night mode: no"
+                raise self.dsim.SockError("x")
+            return ctl
+        for raw, want in ((b"accelerometer 0 9.8 0\n", "accelerometer 0 9.8 0\n"), (None, None)):
+            with mock.patch.object(self.dsim, "app_running", return_value=True), \
+                    mock.patch.object(self.dsim, "read_pid", return_value=1), \
+                    mock.patch.object(self.dsim, "ctl", fake(raw)):
+                self.assertEqual(self.dsim.device_state(5602)["live"]["sensors"], want)
+
+    def test_running_activity(self):
+        with mock.patch.object(self.dsim, "ctl_json",
+                               return_value={"windows": [{}, {"activity": "a.b/.Main"}]}):
+            self.assertEqual(self.dsim.running_activity(5602), "a.b/.Main")
+            self.assertEqual(self.dsim.running_package(5602), "a.b")
+        with mock.patch.object(self.dsim, "ctl_json", side_effect=self.dsim.SockError("x")):
+            self.assertIsNone(self.dsim.running_activity(5602))
+
+
+class SetupRemoveSkillTests(SetupBase):
+    def test_remove_still_removes_claude_skill_when_file_has_no_block(self):
+        os.makedirs(self.p(".claude"))
+        self.assertEqual(self.run_dsim("setup").returncode, 0)
+        skill = self.p(".claude", "skills", "dsim")
+        self.assertTrue(os.path.isdir(skill))
+        write(self.p(".claude", "CLAUDE.md"), "# mine\n")  # block already gone
+        self.assertEqual(self.run_dsim("setup", "--remove").returncode, 0)
+        self.assertFalse(os.path.exists(skill))
+        with open(self.p(".claude", "CLAUDE.md")) as f:
+            self.assertEqual(f.read(), "# mine\n")
+
 
 if __name__ == "__main__":
     unittest.main()

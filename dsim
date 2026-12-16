@@ -84,16 +84,15 @@ class SockError(Exception):
 
 
 def ctl(port, line, timeout=15):
-    """One command per connection; returns payload bytes. Raises SockError."""
+    """One command per connection; returns payload bytes. Raises SockError (also for socket errors and timeouts)."""
     path = sock_path(port)
     s = socket.socket(socket.AF_UNIX)
     s.settimeout(timeout)
     try:
-        s.connect(path)
-    except (FileNotFoundError, ConnectionRefusedError):
-        s.close()
-        raise SockError("no app running in this instance (no control socket)")
-    try:
+        try:
+            s.connect(path)
+        except (FileNotFoundError, ConnectionRefusedError):
+            raise SockError("no app running in this instance (no control socket)")
         s.sendall((line + "\n").encode())
         s.shutdown(socket.SHUT_WR)
         buf = b""
@@ -102,6 +101,10 @@ def ctl(port, line, timeout=15):
             if not chunk:
                 break
             buf += chunk
+    except socket.timeout:
+        raise SockError(f"control socket timed out after {timeout} s ({line.split(' ')[0]})")
+    except OSError as e:
+        raise SockError(f"control socket error: {e}")
     finally:
         s.close()
     head, _, rest = buf.partition(b"\n")
@@ -109,14 +112,17 @@ def ctl(port, line, timeout=15):
         raise SockError(head[3:].decode(errors="replace").strip())
     if not head.startswith(b"OK"):
         raise SockError(f"bad reply: {head[:80]!r}")
-    return rest[: int(head[2:])]
+    try:
+        return rest[: int(head[2:])]
+    except ValueError:
+        raise SockError(f"bad reply: {head[:80]!r}")
 
 
 def app_running(port):
     try:
         ctl(port, "ping", timeout=2)
         return True
-    except (SockError, OSError):
+    except SockError:
         return False
 
 
@@ -131,12 +137,19 @@ def pidfile(port):
 
 
 def read_pid(port):
+    """PID of the supervisor for PORT, or None. A stale pidfile whose PID now belongs to another program
+    (command line without `_supervise PORT`) counts as not running."""
     try:
         pid = int(open(pidfile(port)).read().strip())
         os.kill(pid, 0)
-        return pid
     except (OSError, ValueError):
         return None
+    try:
+        cmd = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True,
+                             timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return pid  # cannot check: keep the old behaviour
+    return pid if re.search(rf"\b_supervise {port}\b", cmd) else None
 
 
 def known_ports():
@@ -262,18 +275,21 @@ def rejected_am_args(app_log):
         lines = open(app_log, errors="replace").read().splitlines()
     except OSError:
         return None
-    for i, line in enumerate(lines):
-        m = AM_REQ_RE.search(line)
+    for i in range(len(lines) - 1, -1, -1):  # the most recent launch request only
+        m = AM_REQ_RE.search(lines[i])
         if not m:
             continue
         try:
             args = json.loads(m.group(1))
         except ValueError:
+            return None
+        if args[:1] != ["start"]:
             continue
         bad = [a for a in args if a in UNSUPPORTED_AM_FLAGS]
         quit_next = any("request: quit" in l or "quit requested" in l for l in lines[i + 1:i + 4])
         if bad and quit_next:
             return [a for a in args if a not in UNSUPPORTED_AM_FLAGS]
+        return None
     return None
 
 
@@ -299,7 +315,7 @@ def watch_force_stop(port, app_log, alive):
                 print("dsim: force-stop requested; quitting the app over the socket", flush=True)
                 try:
                     ctl(port, "quit", timeout=5)
-                except (SockError, OSError):
+                except SockError:
                     pass
                 return
 
@@ -345,7 +361,7 @@ def stop(port):
     if app_running(port):
         try:
             ctl(port, "quit", timeout=3)
-        except (SockError, OSError):
+        except SockError:
             pass
     subprocess.run([adb_bin(), "disconnect", serial], env=ENV, capture_output=True, timeout=10)
     if pid:
@@ -365,7 +381,7 @@ def stop_app(port, wait=5.0):
         return False
     try:
         ctl(port, "quit", timeout=5)
-    except (SockError, OSError):
+    except SockError:
         pass
     deadline = time.time() + wait
     while time.time() < deadline and app_running(port):
@@ -407,7 +423,7 @@ def wait_drawn(port, timeout=20):
             w = ctl_json(port, "windows")
             if any(x.get("drawsFinished") for x in w.get("windows", [])):
                 return True
-        except (SockError, OSError, ValueError):
+        except (SockError, ValueError):
             pass
         time.sleep(0.1)
     return False
@@ -446,15 +462,18 @@ def launch(port, component, t0):
         sys.exit(1)
 
 
-def running_package(port):
-    """Package of the app running on PORT, or None."""
-    if not app_running(port):
-        return None
+def running_activity(port):
+    """Component (pkg/.Activity) of the first window that has one, or None (also when the socket fails)."""
     try:
         ws = ctl_json(port, "windows").get("windows", [])
-    except (SockError, OSError, ValueError):
+    except (SockError, ValueError):
         return None
-    act = next((w.get("activity") for w in ws if w.get("activity")), None)
+    return next((w.get("activity") for w in ws if w.get("activity")), None)
+
+
+def running_package(port):
+    """Package of the app running on PORT, or None."""
+    act = running_activity(port)
     return act.split("/")[0] if act else None
 
 
@@ -664,15 +683,17 @@ def snapshot_restore(port, name, pkg=None, launch_after=None):
             stage = f"{dst}.dsim-restore"
             shutil.rmtree(stage, ignore_errors=True)
             if os.path.isdir(os.path.join(src, key)):
+                staged.append((dst, stage))  # recorded first, so a failed copy is cleaned up too
                 copy_tree(os.path.join(src, key), stage)
             elif key != "ext":
+                staged.append((dst, stage))
                 os.makedirs(stage)
             else:
+                staged.append((dst, None))
                 stage = None
             if stage and key != "ext":
                 for sub in SNAP_SKIP:
                     os.makedirs(os.path.join(stage, sub), exist_ok=True)
-            staged.append((dst, stage))
     except BaseException:
         for _, stage in staged:
             if stage:
@@ -822,7 +843,7 @@ def wait_for(port, query, timeout=10.0, gone=False):
     while time.time() < deadline:
         try:
             n = find(port, query)
-        except (SockError, OSError, ValueError):
+        except (SockError, ValueError):
             n = None
         if (n is None) == gone:
             return n or True
@@ -1003,7 +1024,7 @@ def setting_commands(key, value):
 def current_rotation(port):
     try:
         return int(ctl_json(port, "display").get("rotation", 0))
-    except (SockError, OSError, ValueError):
+    except (SockError, ValueError):
         return 0
 
 
@@ -1018,7 +1039,7 @@ def apply_settings(port, settings, keys=None):
             for c in setting_commands(key, value):
                 try:
                     ctl(port, c, timeout=10)
-                except (SockError, OSError) as e:
+                except SockError as e:
                     errors.append(f"{c.split(' ', 2)[0]} {key}: {e}")
     return errors
 
@@ -1060,7 +1081,7 @@ def display_size(port):
     try:
         d = ctl_json(port, "display")
         return d.get("densityDpi", 420), (d["width"], d["height"])
-    except (SockError, OSError, ValueError, KeyError):
+    except (SockError, ValueError, KeyError):
         return 420, None
 
 
@@ -1091,12 +1112,20 @@ def cmd_location(port, rest):
         speed = None
         if "--speed" in args:
             i = args.index("--speed")
-            speed = float(args[i + 1])
+            try:
+                speed = float(args[i + 1])
+                if not speed > 0:
+                    raise ValueError
+            except (IndexError, ValueError):
+                die("location route: --speed needs a positive number (km/h)")
             del args[i:i + 2]
         args = [a for a in args if a != "--loop"]
         if not args:
             die("location route FILE.gpx|FILE.csv|'LAT,LON;LAT,LON;...' [--loop] [--speed KMH]")
-        pts = read_route(" ".join(args))
+        try:
+            pts = read_route(" ".join(args))
+        except (ValueError, TypeError, OSError, ET.ParseError) as e:
+            die(f"location route: can't read the route ({e})")
         spec = route_spec(pts, speed)
         set_setting(port, "location", {"kind": "route", "points": spec, "loop": loop})
         total = sum(float(p.rsplit(",", 1)[1]) for p in spec.split(";"))
@@ -1202,7 +1231,7 @@ def cmd_device(port, rest):
                       "location set %.10g %.10g" % DEFAULT_LOCATION, "sensor pose portrait"):
                 try:
                     ctl(port, c, timeout=10)
-                except (SockError, OSError):
+                except SockError:
                     pass
         print(f"{serial_of(port)}: settings cleared")
         return
@@ -1226,26 +1255,26 @@ def device_state(port):
     if not app_running(port):
         return st
     live = {}
-    try:
-        ws = ctl_json(port, "windows").get("windows", [])
-        st["app"] = next((w.get("activity") for w in ws if w.get("activity")), None)
-    except (SockError, OSError, ValueError):
-        pass
+    st["app"] = running_activity(port)
     try:
         d = ctl_json(port, "display")
         live["display"] = {k: d.get(k) for k in ("width", "height", "rotation", "densityDpi", "profileSize")}
-    except (SockError, OSError, ValueError):
+    except (SockError, ValueError):
         pass
     try:
         loc = ctl_json(port, "location state")
         live["location"] = {"enabled": loc.get("enabled"), "position": loc.get("position")}
-    except (SockError, OSError, ValueError):
+    except (SockError, ValueError):
         pass
     try:
         m = re.search(r"Night mode: (\w+)", ctl(port, "night", timeout=5).decode())
         live["night"] = m.group(1) if m else None
-    except (SockError, OSError):
+    except SockError:
         pass
+    try:  # raw `sensor list` text (the plugin parses it); null when the socket fails
+        live["sensors"] = ctl(port, "sensor list", timeout=5).decode(errors="replace")
+    except SockError:
+        live["sensors"] = None
     st["live"] = live
     return st
 
@@ -1261,7 +1290,7 @@ def cmd_state(rest):
 
 BEGIN = "<!-- dsim:begin (managed by `dsim setup`; `dsim setup --remove` deletes it) -->"
 END = "<!-- dsim:end -->"
-BLOCK_RE = re.compile(r"\n*<!-- dsim:begin[^\n]*-->.*?<!-- dsim:end -->\n?", re.S)
+BLOCK_RE = re.compile(r"\n*<!-- dsim:begin[^\n]*-->(?:(?!<!-- dsim:begin).)*?<!-- dsim:end -->\n?", re.S)
 TOOL_PREFIXES = ("dsim:", "dsim ")  # "dsim " = names before 0.1.6
 SKILL_MARK = ".dsim-managed"
 
@@ -1292,6 +1321,8 @@ def upsert_block(text, note):
 
 
 def remove_block(text):
+    if not BLOCK_RE.search(text):
+        return text
     out = BLOCK_RE.sub("\n", text)
     return out.rstrip("\n") + "\n" if out.strip() else ""
 
@@ -1360,9 +1391,8 @@ def setup_agents(dry, remove=False):
     for label, path, skills in agent_targets():
         old = open(path).read() if os.path.exists(path) else ""
         new = remove_block(old) if remove else upsert_block(old, note)
-        if remove and old == new:
-            continue
-        write_if_changed(path, new, dry, label)
+        if not (remove and old == new):  # nothing to remove from this file; still remove its skill below
+            write_if_changed(path, new, dry, label)
         if skills:
             skill_roots.append(skills)
     for root in skill_roots:
@@ -1491,7 +1521,7 @@ Instances
   start [PORT] [--window]     start an adbd instance; prints the serial. No PORT: first free
                               even port 5602+ (agents). Idempotent.
   studio                      start the Android Studio instance: port {STUDIO_PORT}, with a window
-  stop [PORT|--all]           stop instance(s) this wrapper started (by PID tree)
+  stop [PORT|--all]           stop instance(s) this wrapper started (by PID tree); --all skips 5600
   ls                          list instances started by this wrapper
   state [PORT]                JSON: devices, running app, saved and live settings (for UIs)
   doctor                      check CLI version, pack, adb, socket protocol
@@ -1508,7 +1538,7 @@ Setup (re-run after `brew upgrade dsim`)
 Apps
   deploy [PORT] APK... [--activity pkg/.Act] [--fresh] [--no-launch]
                               stop app via socket, install, launch, wait for first frame
-  stop-app [PORT|--all]       stop the running app via socket
+  stop-app [PORT|--all]       stop the running app via socket; --all skips 5600
   clear [PORT] [PKG] [--launch|--no-launch]
                               wipe the app's data, like a fresh install (onboarding again); restarts it if
                               it was running. PKG defaults to the running app, or the only installed one
@@ -1551,7 +1581,7 @@ Tested on Android CLI {TESTED_CLI}."""
 
 
 def port_like(a):
-    return (a.isdigit() and len(a) >= 4) or a.startswith(("127.0.0.1:", "dev"))
+    return bool(re.fullmatch(r"56\d\d|127\.0\.0\.1:\d+|dev\d+", a))
 
 
 def pop_port(args, need_more=0):
@@ -1595,13 +1625,7 @@ def cmd_ls():
         print("no instances started by this wrapper")
         return
     for p in ports:
-        act = "-"
-        if app_running(p):
-            try:
-                ws = ctl_json(p, "windows").get("windows", [])
-                act = next((w.get("activity") for w in ws if w.get("activity")), "?")
-            except (SockError, OSError, ValueError):
-                act = "?"
+        act = (running_activity(p) or "?") if app_running(p) else "-"
         role = "studio" if p == STUDIO_PORT else "agent"
         print(f"{serial_of(p):18} dev{p:<6} pid {read_pid(p):<7} {role:6} app: {act}")
 
@@ -1626,7 +1650,8 @@ def main(argv):
         elif cmd == "stop":
             if args == ["--all"]:
                 for p in known_ports():
-                    stop(p)
+                    if p != STUDIO_PORT:  # the human's device: only when named
+                        stop(p)
             else:
                 stop(resolve_port(args[0] if args else None))
         elif cmd == "ls":
@@ -1644,7 +1669,7 @@ def main(argv):
             it = iter(args)
             for a in it:
                 if a == "--activity":
-                    activity = next(it)
+                    activity = next(it, None) or die("deploy: --activity needs pkg/.Activity")
                 elif a == "--fresh":
                     fresh = True
                 elif a == "--no-launch":
@@ -1672,7 +1697,10 @@ def main(argv):
             port, _ = pop_port(args)
             print("\n".join(installed_packages(port)))
         elif cmd == "stop-app":
-            ports = known_ports() if args == ["--all"] else [resolve_port(args[0] if args else None)]
+            if args == ["--all"]:
+                ports = [p for p in known_ports() if p != STUDIO_PORT]
+            else:
+                ports = [resolve_port(args[0] if args else None)]
             for p in ports:
                 print(f"{serial_of(p)}: {'app stopped' if stop_app(p) else 'no app running'}")
         elif cmd == "logcat":
@@ -1706,7 +1734,12 @@ def main(argv):
             gone = "--gone" in args
             args = [a for a in args if a != "--gone"]
             port, rest = pop_port(args, need_more=1)
-            secs = float(rest.pop()) if len(rest) > 1 and rest[-1].replace(".", "").isdigit() else 10.0
+            secs = 10.0
+            if len(rest) > 1 and re.fullmatch(r"[\d.]+", rest[-1]):
+                try:
+                    secs = float(rest.pop())
+                except ValueError:
+                    die(f"wait: bad timeout {rest[-1]!r}; use seconds, e.g. 5 or 2.5")
             q = " ".join(rest)
             if not wait_for(port, q, timeout=secs, gone=gone):
                 die(f"timeout after {secs:g}s waiting for {q!r}{' to disappear' if gone else ''}")
