@@ -34,13 +34,13 @@ import javax.swing.ScrollPaneConstants
 /** Hardware keys, D-pad, text typing and screenshots for the running app. */
 class KeysTab(private val project: Project, private val controller: DsimController) : DsimTab {
     override val title = "Keys"
-    override val icon = AllIcons.Actions.Edit
+    override val icon = AllIcons.General.Keyboard
 
     private val gated = mutableListOf<JComponent>()
     private val noApp = JBLabel("Start the app to send keys, type text or take screenshots.").apply {
         foreground = UIUtil.getContextHelpForeground(); font = JBUI.Fonts.smallFont()
     }
-    private val textField = JBTextField().apply { emptyText.text = "Text to type into the focused field" }
+    private val textField = JBTextField(8).apply { emptyText.text = "Text to type into the focused field" }
     private val history = TextHistory()
     private var lastShot: File? = null
     private lateinit var copyButton: JButton
@@ -53,7 +53,7 @@ class KeysTab(private val project: Project, private val controller: DsimControll
     init {
         val content = panel {
             group("Navigation") {
-                row { cell(keyGrid(KeySpecs.navigation, 4) { navIcon(it) }).align(AlignX.FILL) }
+                row { cell(keyGrid(KeySpecs.navigation, 2) { navIcon(it) }).align(AlignX.FILL) }
             }
             group("D-pad") {
                 row {
@@ -62,17 +62,22 @@ class KeysTab(private val project: Project, private val controller: DsimControll
                 row { comment("Click, or focus it and use the arrow keys, Enter or Space.") }
             }
             group("Keys") {
-                row { cell(keyGrid(KeySpecs.editing, 4)).align(AlignX.FILL) }
-                row { cell(keyGrid(KeySpecs.hardware, 3) { hwIcon(it) }).align(AlignX.FILL) }
+                row { cell(keyGrid(KeySpecs.editing, 2)).align(AlignX.FILL) }
+                row { cell(keyGrid(KeySpecs.hardware, 2)).align(AlignX.FILL) }
             }
             group("Type text") {
                 row {
-                    cell(gate(textField)).align(AlignX.FILL)
-                    cell(gate(JButton(AllIcons.Actions.SearchWithHistory).apply {
+                    val historyButton = gate(JButton(AllIcons.Actions.SearchWithHistory).apply {
                         toolTipText = "Recent texts"
                         putClientProperty("JButton.buttonType", "borderless")
                         addActionListener { showHistory(this) }
-                    }))
+                    })
+                    val line = JPanel(java.awt.BorderLayout(JBUI.scale(4), 0)).apply {
+                        isOpaque = false
+                        add(gate(textField), java.awt.BorderLayout.CENTER)
+                        add(historyButton, java.awt.BorderLayout.EAST)
+                    }
+                    cell(line).align(AlignX.FILL).resizableColumn()
                 }
                 row { comment("Press Enter to type it into the focused field of the app.") }
             }
@@ -80,6 +85,8 @@ class KeysTab(private val project: Project, private val controller: DsimControll
                 row {
                     shotButton = JButton("Take screenshot", AllIcons.Actions.Dump).also { gate(it); it.addActionListener { screenshot() } }
                     cell(shotButton)
+                }
+                row {
                     copyButton = JButton("Copy").also { it.toolTipText = "Copy the last screenshot to the clipboard"; it.addActionListener { copyShot() } }
                     cell(copyButton)
                     saveButton = JButton("Save as...").also { it.toolTipText = "Save the last screenshot to a file"; it.addActionListener { saveShot() } }
@@ -90,7 +97,13 @@ class KeysTab(private val project: Project, private val controller: DsimControll
         }.apply { border = JBUI.Borders.empty(0, 4) }
 
         // The hint sits above everything; wrap in a column.
-        val wrapper = JPanel(java.awt.BorderLayout())
+        val wrapper = object : JPanel(java.awt.BorderLayout()), javax.swing.Scrollable {
+            override fun getPreferredScrollableViewportSize() = preferredSize
+            override fun getScrollableUnitIncrement(r: java.awt.Rectangle, o: Int, d: Int) = JBUI.scale(16)
+            override fun getScrollableBlockIncrement(r: java.awt.Rectangle, o: Int, d: Int) = r.height
+            override fun getScrollableTracksViewportWidth() = true
+            override fun getScrollableTracksViewportHeight() = false
+        }
         wrapper.add(JPanel(java.awt.BorderLayout()).apply { border = JBUI.Borders.empty(6, 14, 0, 8); add(noApp) }, java.awt.BorderLayout.NORTH)
         wrapper.add(content, java.awt.BorderLayout.CENTER)
         component = JBScrollPane(wrapper, ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED, ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER)
@@ -105,7 +118,11 @@ class KeysTab(private val project: Project, private val controller: DsimControll
     private fun <T : JComponent> gate(c: T): T { gated += c; return c }
 
     private fun keyGrid(keys: List<KeySpec>, cols: Int, iconFor: (KeySpec) -> Icon? = { null }): JPanel =
-        JPanel(GridLayout(0, cols, JBUI.scale(4), JBUI.scale(4))).apply {
+        object : JPanel(GridLayout(0, cols, JBUI.scale(4), JBUI.scale(4))) {
+            // Fill whatever width the tool window has; GridLayout splits it evenly.
+            override fun getPreferredSize() = super.getPreferredSize().also { it.width = JBUI.scale(120) }
+            override fun getMinimumSize() = preferredSize
+        }.apply {
             keys.forEach { k ->
                 add(gate(JButton(k.label, iconFor(k)).apply {
                     toolTipText = k.tooltip
@@ -124,12 +141,6 @@ class KeysTab(private val project: Project, private val controller: DsimControll
         else -> null
     }
 
-    private fun hwIcon(k: KeySpec): Icon? = when (k.code) {
-        "VOLUME_UP" -> AllIcons.Actions.Play_forward
-        "VOLUME_DOWN" -> AllIcons.Actions.Play_back
-        "POWER" -> AllIcons.Actions.Suspend
-        else -> null
-    }
 
     private fun send(k: KeySpec) {
         if (running) controller.run("key", k.code)
