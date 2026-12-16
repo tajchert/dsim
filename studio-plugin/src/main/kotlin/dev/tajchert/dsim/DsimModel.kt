@@ -11,7 +11,9 @@ data class SizePreset(val name: String, val widthPx: Int, val heightPx: Int, val
 }
 
 data class Position(val latitude: Double, val longitude: Double, val altitude: Double?, val accuracy: Double?,
-                    val speed: Double?, val source: String?)
+                    val speed: Double?, val source: String?,
+                    /** Degrees clockwise from north while moving along a route; null when unknown. */
+                    val bearing: Double? = null)
 
 data class LiveDisplay(val width: Int, val height: Int, val rotation: Int, val densityDpi: Int, val profileSize: String?) {
     val widthDp get() = width * 160 / densityDpi
@@ -108,7 +110,7 @@ data class DsimSnapshot(
                 val lo = l.obj("location")
                 val p = lo?.obj("position")?.let {
                     Position(it.dbl("latitude") ?: 0.0, it.dbl("longitude") ?: 0.0, it.dbl("altitude"),
-                        it.dbl("accuracy"), it.dbl("speed"), it.str("source"))
+                        it.dbl("accuracy"), it.dbl("speed"), it.str("source"), it.dbl("bearing"))
                 }
                 LiveState(d, lo?.get("enabled")?.takeIf { it.isJsonPrimitive }?.asBoolean, p, l.str("night"))
             }
