@@ -108,10 +108,15 @@ class LocationTab(private val project: Project, private val controller: DsimCont
     init {
         map.onSetLocation = { setLocation(it) }
         map.onRouteChanged = { routeEdited() }
-        val saved = Routes.parseSaved(settings.lastRoute)
-        if (saved.size >= 2) map.route += saved
-        if (settings.places.isEmpty()) settings.places = Place.DEFAULTS.map { it.encode() }.toMutableList()
-        reloadPlaces()
+        // Never let bad saved state break the tool window (tabs are built when it opens).
+        runCatching {
+            val saved = Routes.parseSaved(settings.lastRoute)
+            if (saved.size >= 2) map.route += saved
+        }
+        runCatching {
+            if (settings.places.isEmpty()) settings.places = Place.DEFAULTS.map { it.encode() }.toMutableList()
+            reloadPlaces()
+        }
         routeBefore = map.route.toList()
         refreshRouteSummary()
     }

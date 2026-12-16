@@ -37,10 +37,33 @@ class TileCache(parent: Disposable, private val onLoaded: () -> Unit) : Disposab
     private val failedAt = ConcurrentHashMap<TileKey, Long>()
     private val executor = AppExecutorUtil.createBoundedApplicationPoolExecutor("Dsim Map Tiles", 2)
     @Volatile private var disposed = false
-    private val dir: Path = PathManager.getSystemDir().resolve("dsim").resolve("tiles")
+    private val dir: Path? = runCatching { PathManager.getSystemDir().resolve("dsim-tiles") }.getOrNull()
+
+    /** Time of the last failed fetch / last successful load (EDT only); drives the "map offline" hint. */
+    var lastFailure = 0L
+        private set
+    var lastSuccess = 0L
+        private set
 
     init {
         com.intellij.openapi.util.Disposer.register(parent, this)
+        executor.execute { runCatching { prune() } }
+    }
+
+    /** Keeps the disk cache under [DISK_CAP_BYTES] by deleting the oldest tiles. */
+    private fun prune() {
+        val root = dir ?: return
+        if (!Files.isDirectory(root)) return
+        val files = Files.walk(root).use { s ->
+            s.filter { Files.isRegularFile(it) }.map { it to Files.getLastModifiedTime(it).toMillis() }.toList()
+        }
+        var total = files.sumOf { Files.size(it.first) }
+        if (total <= DISK_CAP_BYTES) return
+        for ((f, _) in files.sortedBy { it.second }) {
+            if (total <= DISK_CAP_BYTES * 3 / 4) break
+            total -= Files.size(f)
+            Files.deleteIfExists(f)
+        }
     }
 
     /** Cached tile or null (then a load starts). Call on the EDT. */
@@ -74,17 +97,20 @@ class TileCache(parent: Disposable, private val onLoaded: () -> Unit) : Disposab
             if (img != null) {
                 memory[key] = img
                 failedAt.remove(key)
+                lastSuccess = System.currentTimeMillis()
                 onLoaded()
             } else {
                 failedAt[key] = System.currentTimeMillis()
+                lastFailure = System.currentTimeMillis()
+                onLoaded()
             }
         }
     }
 
-    private fun file(key: TileKey) = dir.resolve("osm").resolve("${key.z}").resolve("${key.x}").resolve("${key.y}.png")
+    private fun file(key: TileKey): Path? = dir?.resolve("osm")?.resolve("${key.z}")?.resolve("${key.x}")?.resolve("${key.y}.png")
 
     private fun readDisk(key: TileKey): BufferedImage? {
-        val f = file(key)
+        val f = file(key) ?: return null
         if (!Files.isRegularFile(f)) return null
         if (System.currentTimeMillis() - Files.getLastModifiedTime(f).toMillis() > TimeUnit.DAYS.toMillis(30)) return null
         return ImageIO.read(f.toFile())
@@ -99,7 +125,7 @@ class TileCache(parent: Disposable, private val onLoaded: () -> Unit) : Disposab
             .readBytes(null)
         val img = ImageIO.read(ByteArrayInputStream(bytes)) ?: return null
         runCatching {
-            val f = file(key)
+            val f = file(key) ?: return@runCatching
             Files.createDirectories(f.parent)
             Files.write(f, bytes)
         }
@@ -132,5 +158,6 @@ class TileCache(parent: Disposable, private val onLoaded: () -> Unit) : Disposab
         const val USER_AGENT = "dsim-studio-plugin"
         private const val MEMORY_TILES = 300
         private const val RETRY_MS = 60_000L
+        private const val DISK_CAP_BYTES = 200L * 1024 * 1024
     }
 }

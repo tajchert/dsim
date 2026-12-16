@@ -26,6 +26,8 @@ import java.awt.geom.Ellipse2D
 import java.awt.geom.Path2D
 import java.awt.geom.Point2D
 import javax.swing.JComponent
+import javax.accessibility.AccessibleContext
+import javax.accessibility.AccessibleRole
 import javax.swing.SwingUtilities
 import javax.swing.Timer
 import kotlin.math.cos
@@ -340,7 +342,7 @@ class MapPanel(parent: Disposable) : JComponent(), Disposable {
             g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
             g.color = BACKGROUND
             g.fillRect(0, 0, width, height)
-            paintTiles(g)
+            val missing = paintTiles(g)
             paintRoute(g, activeRoute, dashed = true)
             if (mode == Mode.ROUTE || route.isNotEmpty()) paintRoute(g, route, dashed = false)
             searchPin?.let { paintPin(g, it, SEARCH) }
@@ -348,13 +350,18 @@ class MapPanel(parent: Disposable) : JComponent(), Disposable {
             paintMarker(g)
             paintScale(g)
             paintAttribution(g)
-            if (mode == Mode.ROUTE && route.isEmpty()) paintHint(g, "Click the map to add route points")
+            when {
+                missing > 0 && tiles.lastFailure > tiles.lastSuccess -> paintHint(g, "Map offline: controls still work")
+                mode == Mode.ROUTE && route.isEmpty() -> paintHint(g, "Click the map to add route points")
+            }
         } finally {
             g.dispose()
         }
     }
 
-    private fun paintTiles(g: Graphics2D) {
+    /** Draws the visible tiles; returns how many are still missing. */
+    private fun paintTiles(g: Graphics2D): Int {
+        var missing = 0
         val style = if (JBColor.isBright()) TileStyle.LIGHT else TileStyle.DARK
         val c = centerWorld()
         val left = c.x - width / 2.0
@@ -386,8 +393,10 @@ class MapPanel(parent: Disposable) : JComponent(), Disposable {
                 } else {
                     g.drawRect(sx, sy, Geo.TILE_SIZE, Geo.TILE_SIZE)
                 }
+                missing++
             }
         }
+        return missing
     }
 
     private fun paintRoute(g: Graphics2D, pts: List<LatLon>, dashed: Boolean) {
@@ -543,6 +552,18 @@ class MapPanel(parent: Disposable) : JComponent(), Disposable {
         g.fillRoundRect(x, y, w, fm.height + pad, JBUI.scale(8), JBUI.scale(8))
         g.color = UIUtil.getLabelForeground()
         g.drawString(text, x + pad, y + pad / 2 + fm.ascent)
+    }
+
+    override fun getAccessibleContext(): AccessibleContext {
+        if (accessibleContext == null) {
+            accessibleContext = object : AccessibleJComponent() {
+                override fun getAccessibleRole() = AccessibleRole.PANEL
+            }.also {
+                it.accessibleName = "Map"
+                it.accessibleDescription = "Click to move the device; drag to pan; plus and minus to zoom"
+            }
+        }
+        return accessibleContext
     }
 
     override fun dispose() {
