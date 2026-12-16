@@ -20,7 +20,6 @@ import com.intellij.ui.JBColor
 import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBPanelWithEmptyText
-import com.intellij.ui.components.JBTabbedPane
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import java.awt.BorderLayout
@@ -126,10 +125,7 @@ class DsimPanel(private val project: Project, private val controller: DsimContro
     private var updating = false
 
     init {
-        val tabbed = StableTabbedPane().apply {
-            tabComponentInsets = JBUI.emptyInsets()
-            tabs.forEach { addTab(it.title, it.icon, it.component) }
-        }
+        val tabbed = TabStrip(tabs)
         val header = JPanel(BorderLayout(0, JBUI.scale(2))).apply {
             border = JBUI.Borders.empty(6, 8, 4, 8)
             add(picker, BorderLayout.NORTH)
@@ -187,17 +183,3 @@ class DsimPanel(private val project: Project, private val controller: DsimContro
     }
 }
 
-/**
- * Tabs wrap onto two rows in a narrow tool window. Swing's default moves the selected tab's row next to the content,
- * so the tabs jump around on every click; keep the rows in place instead.
- */
-private class StableTabbedPane : JBTabbedPane() {
-    override fun updateUI() {
-        super.updateUI()
-        if (ui is com.intellij.ide.ui.laf.darcula.ui.DarculaTabbedPaneUI && ui !is NoRotateUI) setUI(NoRotateUI())
-    }
-
-    private class NoRotateUI : com.intellij.ide.ui.laf.darcula.ui.DarculaTabbedPaneUI() {
-        override fun shouldRotateTabRuns(tabPlacement: Int) = false
-    }
-}

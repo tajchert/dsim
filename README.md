@@ -65,20 +65,20 @@ Extended Controls, but changes apply in under a second, without restarting the d
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/plugin-dark.png">
-  <img src="docs/plugin-light.png" width="100%" alt="droidsim Controls tool window: Location map, Display size presets, Sensors and device pose, Keys and D-pad">
+  <img src="docs/plugin-light.png" width="100%" alt="droidsim Controls tool window: Location map, Display size presets, App tab with saved app states to restore, Keys and D-pad">
 </picture>
 
 - **Resize live:** one click switches to phone, foldable, tablet, TV or wear, or to any custom size in dp or px. The app
   relayouts at once, so you can check layouts across breakpoints without another emulator. Rotation and night mode are
   also one click.
-- **Location and routes:** set a position on a map, search for a place, or paste coordinates. You can also draw or
-  import a GPX route and play it at walk, bike or car speed, with looping and a live marker.
-- **Sensors:** set the device pose (upright, landscape, flat, face down) and the light level, and watch live
-  accelerometer, gyroscope and light values.
 - **Clear app data:** one click (with confirmation) wipes the app's data and restarts it as a fresh install, so the
   onboarding and sign-in show again.
 - **Saved app states:** save the app's data (for example a signed-in user) under a name, then restore, rename or
   delete it from a list. Restoring takes about a second, so you skip the sign-in after every clear.
+- **Location and routes:** set a position on a map, search for a place, or paste coordinates. You can also draw or
+  import a GPX route and play it at walk, bike or car speed, with looping and a live marker.
+- **Sensors:** set the device pose (upright, landscape, flat, face down) and the light level, and watch live
+  accelerometer, gyroscope and light values.
 - **Keys and input:** Back, Home and Recents, a D-pad, Enter, Tab, Esc, Delete, volume and power. You can also type
   text into the app or take a screenshot and copy or save it.
 - **Remembered:** settings are kept per device and re-applied on every Run, and the same settings work from the CLI.

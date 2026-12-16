@@ -8,7 +8,6 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.startup.ProjectActivity
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.openapi.wm.ex.ToolWindowEx
-import com.intellij.ui.components.JBTabbedPane
 import com.intellij.util.ui.ImageUtil
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -65,13 +64,13 @@ class DsimSnapshots : ProjectActivity {
         File(dir, "done").writeText("ok")
     }
 
-    private fun tabs(project: Project): JBTabbedPane? {
+    private fun tabs(project: Project): TabStrip? {
         val c = ToolWindowManager.getInstance(project).getToolWindow(DsimController.TOOL_WINDOW_ID)?.component ?: return null
         return find(c)
     }
 
-    private fun find(c: Component): JBTabbedPane? {
-        if (c is JBTabbedPane) return c
+    private fun find(c: Component): TabStrip? {
+        if (c is TabStrip) return c
         if (c is Container) for (child in c.components) find(child)?.let { return it }
         return null
     }
