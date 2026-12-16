@@ -43,6 +43,15 @@ dsim shot screen.png
 dsim stop
 ```
 
+Device settings, kept per device and re-applied when the app starts:
+
+```sh
+dsim location 52.2297 21.0122                  # or: dsim location route track.gpx [--loop] [--speed 30]
+dsim size tablet                               # phone, foldable, tablet, tv, wear, auto, or 411x891dp
+dsim rotate landscape; dsim night on; dsim sensor pose flat
+dsim device reset
+```
+
 Android Studio: `dsim studio` (or Tools > External Tools > dsim: start device), then pick **droidsim (127.0.0.1:5600)** and
 press Run.
 

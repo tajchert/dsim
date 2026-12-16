@@ -41,12 +41,29 @@ dsim logcat -d -t 300 '*:E'                    # after a crash `dsim ls` shows n
 dsim stop
 ```
 
-Raw socket commands (`dsim ctl help`): `ctl location set 52.23 21.01`, `ctl rotate 90`, `ctl night yes`,
-`ctl input ime` (is a text field focused?), `ctl windows`, `ctl dump-views` (full JSON).
+Raw socket commands (`dsim ctl help`): `ctl input ime` (is a text field focused?), `ctl windows`, `ctl dump-views` (full JSON).
 Compose test tags show as `#id` only if the app sets `testTagsAsResourceId = true`.
 
 Launch check without adb: `dsim app.apk --headless --timeout 15 --instance chk`. Exit `124` = started and
 stayed up (pass), `1` crash, `2` couldn't start, `3` ANR.
+
+## Device settings
+
+Saved per port and re-applied every time an app starts (also after `deploy` or a Studio Run). `reset` forgets one.
+
+```sh
+dsim location 52.2297 21.0122                  # fixed position; `location off|on|state|reset`
+dsim location route track.gpx                  # GPX times kept; CSV/text "lat,lon[,dt]" lines also work
+dsim location route '52.23,21.01;52.24,21.02' --speed 30 --loop
+dsim size tablet                               # phone, phone-small, foldable, tablet, tablet-portrait, tv, wear, auto
+dsim size 411x891dp                            # or WxH in px; no arg shows the current size
+dsim rotate landscape                          # 0|90|180|270|portrait|landscape|left|right
+dsim night on                                  # dark theme; off|auto
+dsim sensor pose flat                          # also: sensor list|get NAME|set NAME V... (not saved)
+dsim device                                    # show saved settings; `device reset` clears and undoes them
+```
+
+Density is fixed per device, so `size` presets keep the dp size, not the pixel count.
 
 ## Instrumented tests
 
@@ -77,8 +94,8 @@ Works over adb: `install`, `am start -W -n`, `am instrument`, `pm list/path/clea
 
 Google Play Services (Maps SDK, fused location, most Firebase; GMS reports `SERVICE_INVALID`), runtime
 permission dialogs (everything is pre-granted), deep links, background/lifecycle, offline toggles,
-tablet/foldable in adbd mode, WebView inside instrumented tests, camera, R8/minified/release builds,
-performance numbers, and the final pre-release smoke. Platform `LocationManager` works (`ctl location set`).
+foldable postures (hinge), WebView inside instrumented tests, camera, R8/minified/release builds,
+performance numbers, and the final pre-release smoke. Platform `LocationManager` works (`dsim location`).
 
 ## Android Studio (the human)
 

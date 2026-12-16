@@ -23,7 +23,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 
-VERSION = "0.1.6"
+VERSION = "0.2.0"
 TESTED_CLI = "1.1.17205650"
 STUDIO_PORT = 5600
 AGENT_PORTS = range(5602, 5700, 2)
@@ -323,6 +323,7 @@ def supervise(port, cmd):
             alive = threading.Event()
             alive.set()
             threading.Thread(target=watch_force_stop, args=(port, m.group(3), alive), daemon=True).start()
+            threading.Thread(target=reapply_on_start, args=(port, alive), daemon=True).start()
             started[m.group(2)] = (time.time(), m.group(3), alive)
             continue
         m = EXITED_RE.search(line)
@@ -530,6 +531,394 @@ def wait_for(port, query, timeout=10.0, gone=False):
             return n or True
         time.sleep(0.15)
     return None
+
+
+# ---------------------------------------------------------------- device settings
+# Location, screen size, rotation, night mode and sensor pose live in the app process, so a new app
+# process (every Run / deploy) starts from the profile defaults. dsim saves what you set per port and
+# the supervisor re-applies it whenever an app starts.
+
+# Profile sizes as (width px, height px, dpi) from droidsim `profiles`; applied at the device's current
+# density with the same dp size, so layout breakpoints (sw600dp, sw720dp) match the real device class.
+SIZE_PRESETS = {
+    "phone": (1080, 2400, 420), "phone-small": (720, 1280, 320), "foldable": (2208, 1840, 420),
+    "tablet": (2560, 1600, 320), "tablet-portrait": (1600, 2560, 320), "tv": (1920, 1080, 320),
+    "wear": (454, 454, 320), "auto": (1408, 792, 160),
+}
+DEFAULT_PX = (1080, 2400)          # phone profile
+DEFAULT_LOCATION = (37.422, -122.0841)
+ROUTE_MAX_POINTS = 400
+SETTING_ORDER = ("size", "rotate", "night", "location", "pose")
+
+
+def settings_path(port):
+    return os.path.join(STATE_DIR, f"{port}.settings.json")
+
+
+def load_settings(port):
+    try:
+        with open(settings_path(port)) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(port, data):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    path = settings_path(port)
+    if not data:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=1, sort_keys=True)
+    os.replace(tmp, path)
+
+
+def parse_size(spec, density):
+    """'tablet' | '1600x2560' (px) | '800x1280dp' -> (w, h) in px at `density` dpi."""
+    spec = spec.lower()
+    if spec in SIZE_PRESETS:
+        w, h, dpi = SIZE_PRESETS[spec]
+        return round(w * density / dpi), round(h * density / dpi)
+    else:
+        m = re.fullmatch(r"(\d+)\s*[x×]\s*(\d+)\s*(dp|px)?", spec)
+        if not m:
+            raise ValueError(f"size: expected a preset ({', '.join(SIZE_PRESETS)}), WxH or WxHdp, got {spec!r}")
+        w, h, dp = int(m.group(1)), int(m.group(2)), m.group(3) == "dp"
+    if dp:
+        w, h = round(w * density / 160), round(h * density / 160)
+    if not (100 <= w <= 8000 and 100 <= h <= 8000):
+        raise ValueError(f"size: {w}x{h} px is out of range")
+    return w, h
+
+
+def haversine_m(a, b):
+    import math
+    la1, lo1, la2, lo2 = map(math.radians, (a[0], a[1], b[0], b[1]))
+    h = math.sin((la2 - la1) / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin((lo2 - lo1) / 2) ** 2
+    return 2 * 6371000 * math.asin(min(1.0, math.sqrt(h)))
+
+
+def _iso_time(text):
+    import datetime
+    t = text.strip().replace("Z", "+00:00")
+    m = re.match(r"(.*T\d\d:\d\d:\d\d)(\.\d+)?(.*)$", t)  # 3.8 wants 0, 3 or 6 fraction digits
+    if m:
+        frac = (m.group(2) or "")[:7].ljust(7, "0") if m.group(2) else ""
+        t = m.group(1) + frac + m.group(3)
+    return datetime.datetime.fromisoformat(t).timestamp()
+
+
+def read_route(src):
+    """A .gpx file (trkpt/rtept, else wpt; <time> kept), or text: 'LAT,LON[,DT]' per line or ';'-separated.
+    Returns [(lat, lon, alt|None, dt|None)], dt = seconds since the previous point."""
+    text = open(src).read() if os.path.isfile(src) else src
+    pts = []
+    if text.lstrip().startswith("<"):
+        root = ET.fromstring(text)
+        local = lambda e: e.tag.rsplit("}", 1)[-1]
+        nodes = [e for e in root.iter() if local(e) in ("trkpt", "rtept")] or \
+                [e for e in root.iter() if local(e) == "wpt"]
+        prev_t = None
+        for e in nodes:
+            alt = t = None
+            for c in e:
+                if local(c) == "ele" and c.text:
+                    alt = float(c.text)
+                elif local(c) == "time" and c.text:
+                    try:
+                        t = _iso_time(c.text)
+                    except ValueError:
+                        t = None
+            dt = (t - prev_t) if (t is not None and prev_t is not None) else None
+            prev_t = t if t is not None else prev_t
+            pts.append((float(e.get("lat")), float(e.get("lon")), alt, dt))
+    else:
+        for raw in re.split(r"[;\n]", text):
+            raw = raw.split("#", 1)[0].strip()
+            if not raw or raw.lower().startswith("lat"):
+                continue
+            f = [float(x) for x in re.split(r"[,\s]+", raw) if x]
+            if len(f) < 2:
+                raise ValueError(f"route point {raw!r}: expected LAT,LON[,DT]")
+            pts.append((f[0], f[1], None, f[2] if len(f) > 2 else None))
+    if len(pts) < 2:
+        raise ValueError("route: need at least 2 points")
+    return pts
+
+
+def route_spec(pts, speed_kmh=None):
+    """droidsim's `location route` POINTS: 'LAT,LON[,ALT],DT;...'. Missing or forced times come from
+    the distance at speed_kmh (default 40 km/h)."""
+    if len(pts) > ROUTE_MAX_POINTS:  # keep the socket line small; keep the ends
+        step = (len(pts) - 1) / (ROUTE_MAX_POINTS - 1)
+        idx = sorted({round(i * step) for i in range(ROUTE_MAX_POINTS)})
+        merged, last = [], 0
+        for i in idx:
+            dt = None
+            if i:
+                seg = pts[last + 1:i + 1]
+                if all(p[3] is not None for p in seg):
+                    dt = sum(p[3] for p in seg)
+            merged.append(pts[i][:3] + (dt,))
+            last = i
+        pts = merged
+    mps = (speed_kmh or 40) / 3.6
+    out = []
+    for i, (lat, lon, alt, dt) in enumerate(pts):
+        if i == 0:
+            dt = 0
+        elif speed_kmh or dt is None or dt < 0:
+            dt = haversine_m(pts[i - 1], (lat, lon)) / mps
+        dt = round(max(dt, 0.0), 2)
+        out.append(f"{lat:.6f},{lon:.6f}" + (f",{alt:.1f}" if alt is not None else "") + f",{dt:g}")
+    return ";".join(out)
+
+
+def setting_commands(key, value):
+    """Socket commands that apply one saved setting."""
+    if key == "size":
+        return [f"resize {value[0]} {value[1]}"]
+    if key == "rotate":
+        return [f"rotate {value}"]
+    if key == "night":
+        return [f"night {value}"]
+    if key == "pose":
+        return [f"sensor pose {value}"]
+    if key == "location":
+        kind = value.get("kind")
+        if kind == "off":
+            return ["location disable"]
+        cmds = ["location enable"]
+        if kind == "set":
+            cmds.append("location set " + " ".join(f"{x:g}" for x in value["args"]))
+        elif kind == "route":
+            cmds.append("location route " + ("loop " if value.get("loop") else "") + value["points"])
+        return cmds
+    return []
+
+
+def current_rotation(port):
+    try:
+        return int(ctl_json(port, "display").get("rotation", 0))
+    except (SockError, OSError, ValueError):
+        return 0
+
+
+def apply_settings(port, settings, keys=None):
+    """Send saved settings to the running app; returns (ok, errors)."""
+    errors = []
+    for key in SETTING_ORDER:
+        if key in settings and (keys is None or key in keys):
+            value = settings[key]
+            if key == "size" and current_rotation(port) in (90, 270):  # sizes mean rotation 0
+                value = [value[1], value[0]]
+            for c in setting_commands(key, value):
+                try:
+                    ctl(port, c, timeout=10)
+                except (SockError, OSError) as e:
+                    errors.append(f"{c.split(' ', 2)[0]} {key}: {e}")
+    return errors
+
+
+def reapply_on_start(port, alive):
+    """Supervisor: once the new app answers on its socket, re-apply the saved settings."""
+    settings = load_settings(port)
+    if not settings:
+        return
+    deadline = time.time() + 20
+    while alive.is_set() and time.time() < deadline:
+        if app_running(port):
+            errs = apply_settings(port, settings)
+            print("dsim: re-applied " + ", ".join(k for k in SETTING_ORDER if k in settings)
+                  + (f" ({'; '.join(errs)})" if errs else ""), flush=True)
+            return
+        time.sleep(0.2)
+
+
+def set_setting(port, key, value):
+    """Save one setting and apply it now if an app runs. value None = forget it."""
+    settings = load_settings(port)
+    if value is None:
+        settings.pop(key, None)
+    else:
+        settings[key] = value
+    save_settings(port, settings)
+    if value is None:
+        return
+    if app_running(port):
+        errs = apply_settings(port, {key: value})
+        if errs:
+            die("; ".join(errs))
+    else:
+        print(f"saved; applies when the app starts on {serial_of(port)}", file=sys.stderr)
+
+
+def display_size(port):
+    try:
+        d = ctl_json(port, "display")
+        return d.get("densityDpi", 420), (d["width"], d["height"])
+    except (SockError, OSError, ValueError, KeyError):
+        return 420, None
+
+
+def cmd_location(port, rest):
+    if not rest or rest[0] in ("state", "show"):
+        cur = load_settings(port).get("location")
+        print("saved:", json.dumps(cur) if cur else "none (profile default %.4f,%.4f)" % DEFAULT_LOCATION)
+        if app_running(port):
+            st = ctl_json(port, "location state")
+            pos = st.get("position", {})
+            print(f"now: {'on' if st.get('enabled') else 'off'} {pos.get('latitude')},{pos.get('longitude')}"
+                  f" ({pos.get('source')}), {len(st.get('registrations', []))} listener(s)")
+        return
+    sub = rest[0]
+    if sub in ("off", "disable"):
+        return set_setting(port, "location", {"kind": "off"})
+    if sub in ("on", "enable"):
+        return set_setting(port, "location", {"kind": "on"})
+    if sub == "reset":
+        set_setting(port, "location", None)
+        if app_running(port):
+            ctl(port, "location enable")
+            ctl(port, "location set %g %g" % DEFAULT_LOCATION)
+        return
+    if sub == "route":
+        args = rest[1:]
+        loop = "--loop" in args
+        speed = None
+        if "--speed" in args:
+            i = args.index("--speed")
+            speed = float(args[i + 1])
+            del args[i:i + 2]
+        args = [a for a in args if a != "--loop"]
+        if not args:
+            die("location route FILE.gpx|FILE.csv|'LAT,LON;LAT,LON;...' [--loop] [--speed KMH]")
+        pts = read_route(" ".join(args))
+        spec = route_spec(pts, speed)
+        set_setting(port, "location", {"kind": "route", "points": spec, "loop": loop})
+        total = sum(float(p.rsplit(",", 1)[1]) for p in spec.split(";"))
+        print(f"route: {len(spec.split(';'))} points, {total:.0f} s{', loop' if loop else ''}")
+        return
+    try:
+        nums = [float(x.rstrip(",")) for x in " ".join(rest).replace(",", " ").split()]
+    except ValueError:
+        die("location [PORT] LAT LON [ALT [ACC]] | route ... | off | on | reset | state")
+    if not 2 <= len(nums) <= 4 or not (-90 <= nums[0] <= 90 and -180 <= nums[1] <= 180):
+        die("location: LAT LON [ALT [ACC]] with -90..90 and -180..180")
+    set_setting(port, "location", {"kind": "set", "args": nums})
+
+
+def cmd_size(port, rest):
+    if not rest:
+        density, now = display_size(port)
+        cur = load_settings(port).get("size")
+        print("saved:", f"{cur[0]}x{cur[1]} px" if cur else "none (profile default 1080x2400)")
+        if now:
+            print(f"now: {now[0]}x{now[1]} px @{density}dpi = "
+                  f"{round(now[0] * 160 / density)}x{round(now[1] * 160 / density)} dp")
+        print("presets:", ", ".join(f"{k} {round(w * 160 / d)}x{round(h * 160 / d)}dp"
+                                    for k, (w, h, d) in SIZE_PRESETS.items()))
+        return
+    if rest[0] == "reset":
+        set_setting(port, "size", None)
+        if app_running(port):
+            w, h = DEFAULT_PX
+            ctl(port, f"resize {h} {w}" if current_rotation(port) in (90, 270) else f"resize {w} {h}")
+        return
+    density, _ = display_size(port)
+    try:
+        w, h = parse_size("".join(rest), density)
+    except ValueError as e:
+        die(str(e))
+    set_setting(port, "size", [w, h])
+    print(f"{w}x{h} px @{density}dpi ({round(w * 160 / density)}x{round(h * 160 / density)} dp)")
+
+
+ROTATIONS = {"0": "0", "90": "90", "180": "180", "270": "270", "portrait": "0", "landscape": "90",
+             "reverse-portrait": "180", "reverse-landscape": "270"}
+
+
+def cmd_rotate(port, rest):
+    if not rest:
+        rot = str(ctl_json(port, "display").get("rotation", 0)) if app_running(port) else "?"
+        print(f"now: {rot}; saved: {load_settings(port).get('rotate', 'none')}")
+        return
+    if rest[0] in ("left", "right"):  # relative turn: apply, then save the result
+        ctl(port, "rotate " + rest[0])
+        rot = str(ctl_json(port, "display").get("rotation", 0))
+        set_setting(port, "rotate", None if rot == "0" else rot)
+        print(f"rotation {rot}")
+        return
+    if rest[0] == "reset":
+        set_setting(port, "rotate", None)
+        if app_running(port):
+            ctl(port, "rotate 0")
+        return
+    rot = ROTATIONS.get(rest[0].lower())
+    if rot is None:
+        die("rotate [PORT] [0|90|180|270|portrait|landscape|left|right|reset]")
+    set_setting(port, "rotate", rot)
+
+
+def cmd_night(port, rest):
+    if not rest:
+        if app_running(port):
+            print(ctl(port, "night").decode().strip())
+        print("saved:", load_settings(port).get("night", "none"))
+        return
+    v = {"on": "yes", "yes": "yes", "dark": "yes", "off": "no", "no": "no", "light": "no",
+         "auto": "auto", "reset": None}.get(rest[0].lower(), "?")
+    if v == "?":
+        die("night [PORT] on|off|auto|reset")
+    set_setting(port, "night", v)
+    if v is None and app_running(port):
+        ctl(port, "night no")
+
+
+POSES = ("portrait", "reverse-portrait", "landscape", "reverse-landscape", "flat", "face-down")
+
+
+def cmd_sensor(port, rest):
+    if not rest or rest[0] == "list":
+        print(ctl(port, "sensor list").decode().rstrip())
+        return
+    if rest[0] == "pose":
+        if len(rest) < 2 or rest[1] not in POSES + ("reset",):
+            die("sensor [PORT] pose " + "|".join(POSES) + "|reset")
+        return set_setting(port, "pose", None if rest[1] == "reset" else rest[1])
+    print(ctl(port, "sensor " + " ".join(rest)).decode().rstrip())  # get / set: not saved
+
+
+def cmd_device(port, rest):
+    """Show or reset everything saved for this port."""
+    settings = load_settings(port)
+    if rest and rest[0] == "reset":
+        save_settings(port, {})
+        if app_running(port):
+            for c in ("rotate 0", "resize %d %d" % DEFAULT_PX, "night no", "location enable",
+                      "location set %g %g" % DEFAULT_LOCATION, "sensor pose portrait"):
+                try:
+                    ctl(port, c, timeout=10)
+                except (SockError, OSError):
+                    pass
+        print(f"{serial_of(port)}: settings cleared")
+        return
+    if not settings:
+        print(f"{serial_of(port)}: no saved settings (profile defaults)")
+    for k in SETTING_ORDER:
+        if k in settings:
+            v = settings[k]
+            if k == "location" and v.get("kind") == "route":
+                v = f"route, {len(v['points'].split(';'))} points{', loop' if v.get('loop') else ''}"
+            elif k == "size":
+                v = f"{v[0]}x{v[1]} px"
+            print(f"  {k:9} {v if isinstance(v, str) else json.dumps(v)}")
 
 
 # ---------------------------------------------------------------- setup
@@ -794,6 +1183,19 @@ UI (control socket, ms per call)
   swipe [PORT] X1 Y1 X2 Y2 [MS]
   wait [PORT] TEXT [SECS]     wait until a node matches (exit 1 on timeout); --gone to wait for absence
   shot [PORT] FILE.png        screenshot
+  back [PORT]                 press BACK
+
+Device (saved per port and re-applied whenever an app starts; `reset` forgets one)
+  location [PORT] LAT LON [ALT [ACC]]   fixed position (also "LAT,LON")
+  location [PORT] route FILE.gpx|FILE.csv|'LAT,LON;LAT,LON;...' [--loop] [--speed KMH]
+                              replay a track (GPX times kept, else distance at 40 km/h)
+  location [PORT] off|on|reset|state
+  size [PORT] PRESET|WxH|WxHdp|reset    phone, phone-small, foldable, tablet, tablet-portrait, tv,
+                              wear, auto (dp at the current density); no arg: current size
+  rotate [PORT] [0|90|180|270|portrait|landscape|left|right|reset]
+  night [PORT] on|off|auto|reset        dark theme (system night mode)
+  sensor [PORT] pose portrait|landscape|flat|face-down|...|reset; sensor list|get NAME|set NAME V...
+  device [PORT] [reset]       show (or clear and undo) the saved settings
   ctl [PORT] COMMAND...       raw socket command, payload to stdout (help, windows, dump-views,
                               location set LAT LON, rotate 90, night yes, input ime, ...)
 
@@ -949,6 +1351,13 @@ def main(argv):
                 die("shot [PORT] FILE.png")
             open(rest[0], "wb").write(ctl(port, "screenshot", timeout=30))
             print(rest[0])
+        elif cmd in ("location", "size", "rotate", "night", "sensor", "device"):
+            port, rest = pop_port(args)
+            {"location": cmd_location, "size": cmd_size, "rotate": cmd_rotate, "night": cmd_night,
+             "sensor": cmd_sensor, "device": cmd_device}[cmd](port, rest)
+        elif cmd == "back":
+            port, _ = pop_port(args)
+            ctl(port, "back")
         elif cmd == "ctl":
             port, rest = pop_port(args, need_more=1)
             out = ctl(port, " ".join(rest), timeout=30)

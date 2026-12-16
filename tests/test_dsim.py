@@ -625,5 +625,79 @@ class ForceStopRegexTests(TmpHomeCase):
         self.assertIsNone(self.dsim.FORCE_STOP_RE.search('droidsim-ctl: request: am ["start", "-n", "a/.B"]'))
 
 
+GPX = """<?xml version="1.0"?><gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1"><trk><trkseg>
+<trkpt lat="52.2297" lon="21.0122"><ele>100</ele><time>2026-12-16T10:00:00Z</time></trkpt>
+<trkpt lat="52.2310" lon="21.0150"><ele>101</ele><time>2026-12-16T10:00:02.500Z</time></trkpt>
+<trkpt lat="52.2330" lon="21.0180"><time>2026-12-16T10:00:05Z</time></trkpt>
+</trkseg></trk></gpx>"""
+
+
+class DeviceSettingsTests(TmpHomeCase):
+    def test_size_presets_keep_dp(self):
+        self.assertEqual(self.dsim.parse_size("phone", 420), (1080, 2400))
+        self.assertEqual(self.dsim.parse_size("tablet", 420), (3360, 2100))
+        self.assertEqual(self.dsim.parse_size("tablet", 320), (2560, 1600))
+        self.assertEqual(self.dsim.parse_size("800x1280dp", 420), (2100, 3360))
+        self.assertEqual(self.dsim.parse_size("1600x2560", 420), (1600, 2560))
+        for bad in ("huge", "10x10", "1600", "x2560"):
+            with self.assertRaises(ValueError, msg=bad):
+                self.dsim.parse_size(bad, 420)
+
+    def test_gpx_route_keeps_times_and_altitude(self):
+        path = os.path.join(self.home, "r.gpx")
+        write(path, GPX)
+        pts = self.dsim.read_route(path)
+        self.assertEqual([p[3] for p in pts], [None, 2.5, 2.5])
+        self.assertEqual(self.dsim.route_spec(pts),
+                         "52.229700,21.012200,100.0,0;52.231000,21.015000,101.0,2.5;52.233000,21.018000,2.5")
+
+    def test_text_route_and_speed(self):
+        pts = self.dsim.read_route("lat,lon\n52.0,21.0  # start\n52.01,21.0\n")
+        self.assertEqual(len(pts), 2)
+        spec = self.dsim.route_spec(pts, speed_kmh=36)  # 10 m/s over ~1112 m
+        self.assertAlmostEqual(float(spec.split(";")[1].rsplit(",", 1)[1]), 111.2, delta=0.5)
+        self.assertEqual(len(self.dsim.read_route("52.0,21.0;52.1,21.1;52.2,21.2,5")), 3)
+        with self.assertRaises(ValueError):
+            self.dsim.read_route("52.0,21.0")
+
+    def test_long_route_is_downsampled_with_ends(self):
+        pts = [(52 + i * 1e-4, 21.0, None, 1.0) for i in range(2000)]
+        spec = self.dsim.route_spec(pts).split(";")
+        self.assertLessEqual(len(spec), self.dsim.ROUTE_MAX_POINTS)
+        self.assertTrue(spec[0].startswith("52.000000,21.000000"))
+        self.assertTrue(spec[-1].startswith("52.199900,21.000000"))
+        self.assertAlmostEqual(sum(float(p.rsplit(",", 1)[1]) for p in spec), 1999, delta=1)
+
+    def test_setting_commands(self):
+        sc = self.dsim.setting_commands
+        self.assertEqual(sc("size", [1600, 2560]), ["resize 1600 2560"])
+        self.assertEqual(sc("night", "yes"), ["night yes"])
+        self.assertEqual(sc("pose", "flat"), ["sensor pose flat"])
+        self.assertEqual(sc("location", {"kind": "off"}), ["location disable"])
+        self.assertEqual(sc("location", {"kind": "set", "args": [52.2297, 21.0122]}),
+                         ["location enable", "location set 52.2297 21.0122"])
+        self.assertEqual(sc("location", {"kind": "route", "points": "1,2,0;3,4,5", "loop": True}),
+                         ["location enable", "location route loop 1,2,0;3,4,5"])
+
+    def test_settings_roundtrip_and_clear(self):
+        self.dsim.save_settings(5602, {"night": "yes"})
+        self.assertEqual(self.dsim.load_settings(5602), {"night": "yes"})
+        self.dsim.save_settings(5602, {})
+        self.assertFalse(os.path.exists(self.dsim.settings_path(5602)))
+        self.assertEqual(self.dsim.load_settings(5602), {})
+
+    def test_apply_order_and_rotated_size(self):
+        sent = []
+
+        def fake_ctl(port, line, timeout=15):
+            sent.append(line)
+            return b'{"rotation": 90}' if line == "display" else b""
+        with mock.patch.object(self.dsim, "ctl", side_effect=fake_ctl):
+            errs = self.dsim.apply_settings(5602, {"night": "yes", "size": [1600, 2560], "pose": "flat"})
+        self.assertEqual(errs, [])
+        self.assertEqual([c for c in sent if c != "display"],
+                         ["resize 2560 1600", "night yes", "sensor pose flat"])
+
+
 if __name__ == "__main__":
     unittest.main()
