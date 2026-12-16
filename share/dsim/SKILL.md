@@ -19,7 +19,10 @@ run `dsim doctor`, and if it reports a changed protocol, stop and tell the user.
 - Serial is `127.0.0.1:<PORT>`, instance `dev<PORT>`. Export `ANDROID_SERIAL=<serial>`; dsim commands
   then need no PORT, and Gradle and adb use that device.
 - Never use or stop 5600, and never stop a device you didn't start. `dsim ls` shows what runs.
-- Stop yours when done: `dsim stop` (kills the process tree by PID; `pkill` patterns don't match it).
+- Shell state doesn't persist between tool calls, so pass your PORT explicitly (`dsim stop 5602`) unless
+  `ANDROID_SERIAL` is set in the same command. Without either, dsim uses the only running agent device and
+  never 5600.
+- Stop yours when done: `dsim stop PORT` (kills the process tree by PID; `pkill` patterns don't match it).
 - About 0.5 GB per device, so several fit next to Gradle (an emulator takes about 4 GB).
 
 ## Agent loop
@@ -79,13 +82,14 @@ performance numbers, and the final pre-release smoke. Platform `LocationManager`
 
 ## Android Studio (the human)
 
-1. `dsim studio` (or Tools > External Tools > dsim studio) starts **droidsim (127.0.0.1:5600)**. It shows in
+1. `dsim studio` (or Tools > External Tools > dsim: start device) starts **droidsim (127.0.0.1:5600)**. It shows in
    Studio's device menu, and the app opens in its own window.
 2. Run, Stop and installs over a running app work: droidsim's own `am force-stop` stops nothing and stalls
    adb ~30 s, so the device's dsim supervisor quits the app over the socket instead. It also relaunches
    Studio's `am start --splashscreen-show-icon` (rejected by droidsim) without the flag. Needs a device
    started by dsim 0.1.2+ (restart an older one: `dsim stop 5600; dsim studio`). Closing the app window
    doesn't end Studio's Run session (droidsim has no `track-jdwp`): press Stop, or just Run again.
+   No Before launch step is needed; never put `dsim: stop device` there (it shuts the device down).
 3. Logcat works (filter by tag or text; `package:mine` may stay empty). Apply Changes, Layout Inspector and
    Attach Debugger over adb don't.
 4. Debugging: `dsim app-debug.apk --debug --window --instance dbg` (`--debug=suspend` waits), then a

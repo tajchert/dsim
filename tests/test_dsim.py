@@ -112,10 +112,17 @@ class MergeToolsTests(TmpHomeCase):
     def opt(self, tool, name):
         return next(o.get("value") for o in tool.find("exec").findall("option") if o.get("name") == name)
 
+    def test_replaces_pre_016_names(self):
+        old = ('<toolSet name="External Tools"><tool name="dsim stop"><exec/></tool>'
+               '<tool name="dsim stop-app"><exec/></tool><tool name="ktlint"><exec/></tool></toolSet>')
+        names = sorted(self.tools(self.dsim.merge_tools_xml(old, self.CMD)))
+        self.assertEqual(names, ["dsim: start device", "dsim: stop app", "dsim: stop device", "ktlint"])
+
     def test_empty_input(self):
         tools = self.tools(self.dsim.merge_tools_xml("", self.CMD))
-        self.assertEqual(sorted(tools), ["dsim stop", "dsim stop-app", "dsim studio"])
-        expect = {"dsim stop-app": "stop-app 5600", "dsim studio": "studio", "dsim stop": "stop 5600"}
+        self.assertEqual(sorted(tools), ["dsim: start device", "dsim: stop app", "dsim: stop device"])
+        expect = {"dsim: stop app": "stop-app 5600", "dsim: start device": "studio",
+                  "dsim: stop device": "stop 5600"}
         for name, params in expect.items():
             self.assertEqual(self.opt(tools[name], "COMMAND"), self.CMD)
             self.assertEqual(self.opt(tools[name], "PARAMETERS"), params)
@@ -211,7 +218,7 @@ class SetupE2ETests(SetupBase):
             self.assertTrue(os.path.isfile(self.p(root, "skills", "dsim", ".dsim-managed")))
         for d in (self.g1, self.g2):
             names = [t.get("name") for t in ET.parse(self.xml(d)).getroot().findall("tool")]
-            for n in ("dsim stop-app", "dsim studio", "dsim stop"):
+            for n in ("dsim: start device", "dsim: stop app", "dsim: stop device"):
                 self.assertIn(n, names)
         self.assertIn("ktlint", read(self.xml(self.g2)))
         self.assertEqual(read(self.p(".claude", "CLAUDE.md.bak-dsim")), self.ORIG_CLAUDE)

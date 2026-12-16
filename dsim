@@ -23,7 +23,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 
-VERSION = "0.1.5"
+VERSION = "0.1.6"
 TESTED_CLI = "1.1.17205650"
 STUDIO_PORT = 5600
 AGENT_PORTS = range(5602, 5700, 2)
@@ -537,7 +537,7 @@ def wait_for(port, query, timeout=10.0, gone=False):
 BEGIN = "<!-- dsim:begin (managed by `dsim setup`; `dsim setup --remove` deletes it) -->"
 END = "<!-- dsim:end -->"
 BLOCK_RE = re.compile(r"\n*<!-- dsim:begin[^\n]*-->.*?<!-- dsim:end -->\n?", re.S)
-TOOL_PREFIX = "dsim "
+TOOL_PREFIXES = ("dsim:", "dsim ")  # "dsim " = names before 0.1.6
 SKILL_MARK = ".dsim-managed"
 
 
@@ -669,13 +669,14 @@ def studio_config_dirs():
 
 
 def studio_tools(cmd):
-    tools = [("dsim stop-app", f"Stop the app on the droidsim Studio device ({serial_of(STUDIO_PORT)}) "
-              "so Run doesn't stall ~60 s. Add it under Run configuration > Before launch.",
-              f"stop-app {STUDIO_PORT}"),
-             ("dsim studio", f"Start the droidsim device for Android Studio ({serial_of(STUDIO_PORT)}, "
+    # Clear, distinct names: "dsim stop" next to "dsim stop-app" got picked as a Before launch step and
+    # stopped the whole device on every Run.
+    tools = [("dsim: start device", f"Start the droidsim device for Android Studio ({serial_of(STUDIO_PORT)}, "
               "windowed)", "studio"),
-             ("dsim stop", f"Stop the droidsim Studio device ({serial_of(STUDIO_PORT)})",
-              f"stop {STUDIO_PORT}")]
+             ("dsim: stop app", f"Quit the app on the droidsim Studio device ({serial_of(STUDIO_PORT)}); "
+              "the device keeps running", f"stop-app {STUDIO_PORT}"),
+             ("dsim: stop device", f"Shut down the droidsim Studio device ({serial_of(STUDIO_PORT)}). "
+              "Not a Before launch step.", f"stop {STUDIO_PORT}")]
     out = []
     for name, desc, params in tools:
         t = ET.Element("tool", {
@@ -694,7 +695,7 @@ def merge_tools_xml(text, cmd, remove=False):
     """Return new External Tools.xml content with dsim tools replaced (or removed); others kept."""
     root = ET.fromstring(text) if text.strip() else ET.Element("toolSet", {"name": "External Tools"})
     for t in list(root.findall("tool")):
-        if t.get("name", "").startswith(TOOL_PREFIX):
+        if t.get("name", "").startswith(TOOL_PREFIXES):
             root.remove(t)
     if not remove:
         root.extend(studio_tools(cmd))
@@ -728,8 +729,6 @@ def setup_studio(dry, remove=False):
                              capture_output=True).returncode == 0
     if not remove:
         print(f"  Tools run {cmd}. Restart Android Studio to load them{' (it is running now)' if running else ''}.")
-        print("  Per project, once: Run > Edit Configurations > your app > Before launch > + >"
-              " Run External tool > 'dsim stop-app'.")
 
 
 def cmd_setup(args):

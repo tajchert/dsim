@@ -38,7 +38,7 @@ dsim shot screen.png
 dsim stop
 ```
 
-Android Studio: `dsim studio` (or Tools > External Tools > dsim studio), then pick **droidsim (127.0.0.1:5600)** and
+Android Studio: `dsim studio` (or Tools > External Tools > dsim: start device), then pick **droidsim (127.0.0.1:5600)** and
 press Run.
 
 `dsim help` lists all commands.
