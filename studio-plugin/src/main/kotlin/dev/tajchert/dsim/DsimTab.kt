@@ -28,3 +28,20 @@ object DsimTabs {
         AppTab(project, controller),
     )
 }
+
+/**
+ * A vertical scroll pane for a tab's content. Studio's scrollbars float over the view, so the view gets a right
+ * gutter as wide as the scrollbar: buttons and text never sit under it.
+ */
+fun tabScrollPane(view: JComponent): JComponent =
+    com.intellij.ui.components.JBScrollPane(
+        view,
+        javax.swing.ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED,
+        javax.swing.ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER,
+    ).apply {
+        border = com.intellij.util.ui.JBUI.Borders.empty()
+        viewportBorder = com.intellij.util.ui.JBUI.Borders.emptyRight(SCROLLBAR_GUTTER)
+    }
+
+/** Width kept free for the vertical scrollbar, in unscaled px. */
+const val SCROLLBAR_GUTTER = 12

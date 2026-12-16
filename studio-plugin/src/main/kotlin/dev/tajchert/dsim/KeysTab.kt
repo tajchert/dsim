@@ -8,7 +8,6 @@ import com.intellij.openapi.ide.CopyPasteManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.ui.components.JBLabel
-import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.JBTextField
 import com.intellij.ui.dsl.builder.AlignX
 import com.intellij.ui.dsl.builder.panel
@@ -29,7 +28,6 @@ import javax.swing.Icon
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JPanel
-import javax.swing.ScrollPaneConstants
 
 /** Hardware keys, D-pad, text typing and screenshots for the running app. */
 class KeysTab(private val project: Project, private val controller: DsimController) : DsimTab {
@@ -106,8 +104,7 @@ class KeysTab(private val project: Project, private val controller: DsimControll
         }
         wrapper.add(JPanel(java.awt.BorderLayout()).apply { border = JBUI.Borders.empty(6, 14, 0, 8); add(noApp) }, java.awt.BorderLayout.NORTH)
         wrapper.add(content, java.awt.BorderLayout.CENTER)
-        component = JBScrollPane(wrapper, ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED, ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER)
-            .apply { border = JBUI.Borders.empty(); viewportBorder = null }
+        component = tabScrollPane(wrapper)
 
         textField.addActionListener { sendText() }
         copyButton.isEnabled = false

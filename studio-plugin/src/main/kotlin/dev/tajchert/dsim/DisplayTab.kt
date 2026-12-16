@@ -5,7 +5,6 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.IconLoader
 import com.intellij.ui.components.ActionLink
 import com.intellij.ui.components.JBLabel
-import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.JBTextField
 import com.intellij.ui.dsl.builder.AlignX
 import com.intellij.ui.dsl.builder.panel
@@ -26,7 +25,6 @@ import javax.swing.JComponent
 import javax.swing.event.DocumentEvent
 import javax.swing.event.DocumentListener
 import javax.swing.JPanel
-import javax.swing.ScrollPaneConstants
 
 /** Screen size presets, custom size, rotation and theme of the selected device. */
 class DisplayTab(private val project: Project, private val controller: DsimController) : DsimTab {
@@ -93,10 +91,7 @@ class DisplayTab(private val project: Project, private val controller: DsimContr
         }
     }.apply { border = JBUI.Borders.empty(8, 12, 12, 12) }
 
-    override val component: JComponent = JBScrollPane(content).apply {
-        border = JBUI.Borders.empty()
-        horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
-    }
+    override val component: JComponent = tabScrollPane(content)
 
     init {
         val docListener = object : DocumentListener {

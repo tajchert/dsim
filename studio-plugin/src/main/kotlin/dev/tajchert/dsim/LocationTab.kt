@@ -22,7 +22,6 @@ import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.ToolbarDecorator
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBList
-import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.JBTextField
 import com.intellij.ui.dsl.builder.AlignX
 import com.intellij.ui.dsl.builder.Panel
@@ -167,7 +166,7 @@ class LocationTab(private val project: Project, private val controller: DsimCont
 
         form = buildForm()
         wireRoute()
-        val scroll = JBScrollPane(form).apply { border = JBUI.Borders.empty() }
+        val scroll = tabScrollPane(form)
         return OnePixelSplitter(true, "dsim.location.split", 0.55f).apply {
             firstComponent = mapPanel
             secondComponent = scroll

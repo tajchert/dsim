@@ -15,7 +15,6 @@ import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.ToolbarDecorator
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBList
-import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.dsl.builder.AlignX
 import com.intellij.ui.dsl.builder.panel
 import com.intellij.util.text.DateFormatUtil
@@ -31,7 +30,6 @@ import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JList
 import javax.swing.ListSelectionModel
-import javax.swing.ScrollPaneConstants
 
 /**
  * The app on the device: clear its data, and save / restore / rename / delete snapshots of it (`dsim snapshot`),
@@ -133,8 +131,7 @@ class AppTab(private val project: Project, private val controller: DsimControlle
                 }
             }
         }.apply { border = JBUI.Borders.empty(0, 4) }
-        component = JBScrollPane(content, ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED,
-            ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER).apply { border = JBUI.Borders.empty(); viewportBorder = null }
+        component = tabScrollPane(content)
     }
 
     override fun update(snapshot: DsimSnapshot, device: DeviceState?) {

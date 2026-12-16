@@ -126,7 +126,7 @@ class DsimPanel(private val project: Project, private val controller: DsimContro
     private var updating = false
 
     init {
-        val tabbed = JBTabbedPane().apply {
+        val tabbed = StableTabbedPane().apply {
             tabComponentInsets = JBUI.emptyInsets()
             tabs.forEach { addTab(it.title, it.icon, it.component) }
         }
@@ -184,5 +184,20 @@ class DsimPanel(private val project: Project, private val controller: DsimContro
     private companion object {
         const val CARD_MAIN = "main"
         const val CARD_EMPTY = "empty"
+    }
+}
+
+/**
+ * Tabs wrap onto two rows in a narrow tool window. Swing's default moves the selected tab's row next to the content,
+ * so the tabs jump around on every click; keep the rows in place instead.
+ */
+private class StableTabbedPane : JBTabbedPane() {
+    override fun updateUI() {
+        super.updateUI()
+        if (ui is com.intellij.ide.ui.laf.darcula.ui.DarculaTabbedPaneUI && ui !is NoRotateUI) setUI(NoRotateUI())
+    }
+
+    private class NoRotateUI : com.intellij.ide.ui.laf.darcula.ui.DarculaTabbedPaneUI() {
+        override fun shouldRotateTabRuns(tabPlacement: Int) = false
     }
 }

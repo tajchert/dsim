@@ -4,7 +4,6 @@ import com.intellij.icons.AllIcons
 import com.intellij.openapi.project.Project
 import com.intellij.ui.components.ActionLink
 import com.intellij.ui.components.JBLabel
-import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.dsl.builder.AlignX
 import com.intellij.ui.dsl.builder.panel
 import com.intellij.util.ui.JBUI
@@ -19,9 +18,7 @@ import java.awt.event.MouseEvent
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JPanel
-import javax.swing.JScrollPane
 import javax.swing.JSlider
-import javax.swing.ScrollPaneConstants
 
 /** Device pose, live accelerometer/gyroscope/light values, and a light-level control. */
 class SensorsTab(private val project: Project, private val controller: DsimController) : DsimTab {
@@ -88,8 +85,7 @@ class SensorsTab(private val project: Project, private val controller: DsimContr
                 row { comment("Sensor values are not saved. They reset when the app restarts.") }
             }
         }.apply { border = JBUI.Borders.empty(0, 4) }
-        component = JBScrollPane(content, ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED, ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER)
-            .apply { border = JBUI.Borders.empty(); viewportBorder = null }
+        component = tabScrollPane(content)
         applyEnabled(false)
     }
 
