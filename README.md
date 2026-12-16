@@ -15,6 +15,7 @@ so every agent can have its own. dsim is the missing glue that makes it practica
 - **Fast installs:** `dsim deploy app.apk` takes ~1.5 s. dsim also fixes droidsim's 30 s stall when `adb install` or `am force-stop` hits a running app.
 - **UI control:** `dsim ui`, `tap`, `type`, `wait`, `shot` (`adb shell input`, `screencap`, Maestro don't work on droidsim).
 - **Android Studio:** the device shows up in the device menu; Run and Stop work.
+- **Studio plugin:** live resize (phone, foldable, tablet, TV, wear), location and GPX routes, rotation, night mode, sensors and keys from a tool window. See [below](#android-studio-plugin).
 - **Agent instructions:** a skill and a short note for Claude Code, Codex and Gemini CLI.
 
 > Unofficial, not affiliated with Google. Built on droidsim's undocumented control socket, tested on Android CLI
@@ -57,11 +58,28 @@ press Run.
 
 ### Android Studio plugin
 
-**droidsim Controls** adds a droidsim tool window to Studio: a map for location and routes (draw, import GPX, play at
-walk/bike/car speed), screen size presets, rotation, night mode, device pose, light sensor, hardware keys and D-pad,
-text input and screenshots. Download `dsim-studio-*.zip` from the
-[latest release](https://github.com/tajchert/dsim/releases/latest), then Settings > Plugins > ⚙ > Install Plugin from
-Disk. It needs dsim 0.3.0 or newer. Build it yourself with `cd studio-plugin && ./gradlew buildPlugin`.
+**droidsim Controls** is a tool window in Studio for the running droidsim device. It works like the emulator's
+Extended Controls, but changes apply in under a second, without restarting the device.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/plugin-dark.png">
+  <img src="docs/plugin-light.png" width="100%" alt="droidsim Controls tool window: Location map, Display size presets, Sensors and device pose, Keys and D-pad">
+</picture>
+
+- **Resize live:** one click switches to phone, foldable, tablet, TV or wear, or to any custom size in dp or px. The app
+  relayouts at once, so you can check layouts across breakpoints without another emulator. Rotation and night mode are
+  also one click.
+- **Location and routes:** set a position on a map, search for a place, or paste coordinates. You can also draw or
+  import a GPX route and play it at walk, bike or car speed, with looping and a live marker.
+- **Sensors:** set the device pose (upright, landscape, flat, face down) and the light level, and watch live
+  accelerometer, gyroscope and light values.
+- **Keys and input:** Back, Home and Recents, a D-pad, Enter, Tab, Esc, Delete, volume and power. You can also type
+  text into the app or take a screenshot and copy or save it.
+- **Remembered:** settings are kept per device and re-applied on every Run, and the same settings work from the CLI.
+
+Install: download `dsim-studio-*.zip` from the [latest release](https://github.com/tajchert/dsim/releases/latest), then
+Settings > Plugins > ⚙ > Install Plugin from Disk. It needs dsim 0.3.0 or newer. To build it yourself:
+`cd studio-plugin && ./gradlew buildPlugin`.
 
 `dsim help` lists all commands.
 
