@@ -1,4 +1,4 @@
-rootProject.name = "dsim-studio"
+rootProject.name = "asim-studio"
 
 plugins {
     id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"
