@@ -61,6 +61,7 @@ dsim rotate landscape                          # 0|90|180|270|portrait|landscape
 dsim night on                                  # dark theme; off|auto
 dsim sensor pose flat                          # also: sensor list|get NAME|set NAME V... (not saved)
 dsim device                                    # show saved settings; `device reset` clears and undoes them
+dsim state                                     # JSON: devices, running app, saved + live display/location/night
 ```
 
 Density is fixed per device, so `size` presets keep the dp size, not the pixel count.

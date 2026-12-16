@@ -55,6 +55,14 @@ dsim device reset
 Android Studio: `dsim studio` (or Tools > External Tools > dsim: start device), then pick **droidsim (127.0.0.1:5600)** and
 press Run.
 
+### Android Studio plugin
+
+**droidsim Controls** adds a droidsim tool window to Studio: a map for location and routes (draw, import GPX, play at
+walk/bike/car speed), screen size presets, rotation, night mode, device pose, light sensor, hardware keys and D-pad,
+text input and screenshots. Download `dsim-studio-*.zip` from the
+[latest release](https://github.com/tajchert/dsim/releases/latest), then Settings > Plugins > ⚙ > Install Plugin from
+Disk. It needs dsim 0.3.0 or newer. Build it yourself with `cd studio-plugin && ./gradlew buildPlugin`.
+
 `dsim help` lists all commands.
 
 ## When to use an emulator instead
