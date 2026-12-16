@@ -2,6 +2,11 @@
 
 **Run Android apps on your Mac without an emulator, from coding agents and Android Studio.**
 
+<p align="center">
+  <img src="docs/demo.gif" width="100%" alt="Android Studio Run on droidsim: the app installs in 712 ms, opens in its own window and relayouts live as the window is resized">
+</p>
+<p align="center"><sub>Run from Android Studio: install in 712 ms, the app opens in its own resizable window (<a href="docs/demo.mp4">MP4</a>).</sub></p>
+
 Google's [Android CLI](https://developer.android.com/tools/agents) ships droidsim (`android apksim`): it runs an
 APK natively as a host process. A device costs ~0.5 GB and starts in ~1 s, versus ~4 GB and ~10 s for an emulator,
 so every agent can have its own. dsim is the missing glue that makes it practical:
