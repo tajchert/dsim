@@ -46,6 +46,16 @@ class PoseTile(val pose: String, private val onClick: (String) -> Unit) : JCompo
         })
     }
 
+
+    override fun getAccessibleContext(): javax.accessibility.AccessibleContext {
+        if (accessibleContext == null) {
+            accessibleContext = object : AccessibleJComponent() {
+                override fun getAccessibleRole() = javax.accessibility.AccessibleRole.TOGGLE_BUTTON
+            }.also { it.accessibleName = Poses.label(pose) }
+        }
+        return accessibleContext
+    }
+
     override fun getPreferredSize() = Dimension(JBUI.scale(88), JBUI.scale(84))
     override fun getMinimumSize() = Dimension(JBUI.scale(60), JBUI.scale(70))
 

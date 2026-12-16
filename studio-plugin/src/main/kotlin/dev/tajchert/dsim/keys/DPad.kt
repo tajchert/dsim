@@ -65,6 +65,16 @@ class DPad(private val onKey: (KeySpec) -> Unit) : JComponent() {
         focusTraversalKeysEnabled = true
     }
 
+
+    override fun getAccessibleContext(): javax.accessibility.AccessibleContext {
+        if (accessibleContext == null) {
+            accessibleContext = object : AccessibleJComponent() {
+                override fun getAccessibleRole() = javax.accessibility.AccessibleRole.PUSH_BUTTON
+            }.also { it.accessibleName = "D-pad" }
+        }
+        return accessibleContext
+    }
+
     override fun getPreferredSize() = Dimension(JBUI.scale(132), JBUI.scale(132))
     override fun getMinimumSize() = Dimension(JBUI.scale(100), JBUI.scale(100))
 
