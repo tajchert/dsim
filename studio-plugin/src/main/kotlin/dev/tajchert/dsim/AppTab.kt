@@ -10,6 +10,7 @@ import com.intellij.openapi.ui.InputValidatorEx
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.ui.ColoredListCellRenderer
+import com.intellij.ui.JBColor
 import com.intellij.ui.DoubleClickListener
 import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.ToolbarDecorator
@@ -41,6 +42,7 @@ class AppTab(private val project: Project, private val controller: DsimControlle
 
     private val appLabel = JBLabel()
     private val appStatus = JBLabel().apply { foreground = UIUtil.getContextHelpForeground() }
+    private val listError = JBLabel().apply { foreground = JBColor.RED; isVisible = false }
     private val model = DefaultListModel<AppState>()
     private val list = JBList(model).apply {
         selectionMode = ListSelectionModel.SINGLE_SELECTION
@@ -120,6 +122,7 @@ class AppTab(private val project: Project, private val controller: DsimControlle
                 row { comment("Clear data starts the app like a fresh install: onboarding and sign-in again.") }
             }
             group("Saved States") {
+                row { cell(listError) }
                 row { cell(decorated).align(AlignX.FILL) }
                 row {
                     cell(restoreButton)
@@ -155,11 +158,19 @@ class AppTab(private val project: Project, private val controller: DsimControlle
         listing = true
         val forKey = port to pkg
         val args = listOfNotNull("list", pkg, "--json").toTypedArray()
-        controller.run("snapshot", *args, withPort = false, onError = { listing = false }) { out ->
+        // Record the attempt on failure too, so a missing dsim is retried every 15 s, not on every poll.
+        controller.run("snapshot", *args, withPort = false, onError = {
             listing = false
             listedFor = forKey
             lastList = System.currentTimeMillis()
-            val states = runCatching { AppStates.parse(out) }.getOrDefault(emptyList())
+            showListError("Could not list saved states: ${it.lineSequence().firstOrNull().orEmpty()}")
+        }) { out ->
+            listing = false
+            listedFor = forKey
+            lastList = System.currentTimeMillis()
+            val parsed = runCatching { AppStates.parse(out) }
+            showListError(parsed.exceptionOrNull()?.let { "Could not read the saved states list (update dsim?)" })
+            val states = parsed.getOrDefault(emptyList())
             val selected = list.selectedValue?.let { it.pkg to it.name }
             if (states != model.elements().toList()) {
                 model.clear()
@@ -167,6 +178,11 @@ class AppTab(private val project: Project, private val controller: DsimControlle
                 states.indexOfFirst { (it.pkg to it.name) == selected }.takeIf { it >= 0 }?.let(list::setSelectedIndex)
             }
         }
+    }
+
+    private fun showListError(text: String?) {
+        listError.text = text.orEmpty()
+        listError.isVisible = text != null
     }
 
     private fun names(p: String?) = (0 until model.size()).map(model::get).filter { p == null || it.pkg == p }.map { it.name }
@@ -179,12 +195,13 @@ class AppTab(private val project: Project, private val controller: DsimControlle
 
     private fun save() {
         val target = pkg
+        val devicePort = port
         val suggestion = generateSequence(1) { it + 1 }.map { "State $it" }.first { it !in names(target) }
         val name = Messages.showInputDialog(project,
             "Name for the current data of ${target ?: "the app"}" + (if (running) " (the app restarts):" else ":"),
             "Save App State", null, suggestion, validator(names(target))) ?: return
         val args = listOfNotNull("save", name, target).toTypedArray()
-        controller.run("snapshot", *args, timeoutMs = 120_000) {
+        controller.run("snapshot", *args, port = devicePort, timeoutMs = 120_000) {
             controller.notify("Saved “$name”")
             reload()
         }
@@ -192,11 +209,12 @@ class AppTab(private val project: Project, private val controller: DsimControlle
 
     private fun restore() {
         val s = list.selectedValue ?: return
+        val devicePort = port
         val restart = if (running && s.pkg == pkg) " The app restarts." else ""
         if (Messages.showOkCancelDialog(project,
                 "Replace the current data of ${s.pkg} with “${s.name}”?$restart",
                 "Restore App State", "Restore", "Cancel", null) != Messages.OK) return
-        controller.run("snapshot", "restore", s.name, s.pkg, timeoutMs = 120_000, onError = {
+        controller.run("snapshot", "restore", s.name, s.pkg, port = devicePort, timeoutMs = 120_000, onError = {
             controller.notify("Restore failed: $it", NotificationType.ERROR)
         }) { controller.notify("Restored “${s.name}”") }
     }

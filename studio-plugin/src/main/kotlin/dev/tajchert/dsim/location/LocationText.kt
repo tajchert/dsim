@@ -82,14 +82,19 @@ object Routes {
     }
 
     /** GPX: trkpt / rtept, else wpt (like dsim). hasTimes when every point has a parseable <time>. */
-    fun parseGpx(xml: String): RouteData {
+    fun parseGpx(xml: String): RouteData = parseGpx(InputSource(StringReader(xml)))
+
+    /** From bytes, so the XML parser detects the file's encoding itself. */
+    fun parseGpx(input: java.io.InputStream): RouteData = parseGpx(InputSource(input))
+
+    private fun parseGpx(source: InputSource): RouteData {
         val dbf = DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = true
             setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
             runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
             isExpandEntityReferences = false
         }
-        val doc = dbf.newDocumentBuilder().parse(InputSource(StringReader(xml)))
+        val doc = dbf.newDocumentBuilder().parse(source)
         fun nodes(name: String): List<Element> {
             val nl = doc.getElementsByTagNameNS("*", name)
             return (0 until nl.length).map { nl.item(it) as Element }
@@ -104,6 +109,17 @@ object Routes {
             LatLon(lat, lon).takeIf { it.isValid }
         }
         return RouteData(pts, allTimes && pts.size >= 2)
+    }
+
+    /** Routes longer than this stay view-only on the map (editing and undo copies get slow). */
+    const val MAX_EDITABLE_POINTS = 200
+
+    fun isEditable(pointCount: Int) = pointCount <= MAX_EDITABLE_POINTS
+
+    /** Picks GPX or text by content, from a file's raw bytes (GPX is decoded by the XML parser). */
+    fun parseAny(bytes: ByteArray): RouteData {
+        val text = String(bytes, Charsets.UTF_8).removePrefix("\uFEFF")
+        return if (text.trimStart().startsWith("<")) parseGpx(java.io.ByteArrayInputStream(bytes)) else parseText(text)
     }
 
     /** Picks GPX or text by content. */

@@ -50,7 +50,7 @@ class DsimToolWindowFactory : ToolWindowFactory, DumbAware {
                 if (Messages.showOkCancelDialog(project,
                         "Forget the saved location, size, rotation, dark theme and pose of ${d.serial} and restore defaults?",
                         "Reset droidsim Settings", "Reset", "Cancel", null) == Messages.OK) {
-                    controller.run("device", "reset")
+                    controller.run("device", "reset", port = d.port)
                 }
             },
         ))
@@ -147,16 +147,16 @@ class DsimPanel(private val project: Project, private val controller: DsimContro
     private fun render(snapshot: DsimSnapshot, device: DeviceState?) {
         updating = true
         try {
+            // Rebuild the model only when what the picker shows changed (devices, their serial or running icon).
+            fun key(d: DeviceState) = Triple(d.port, d.serial, d.appRunning)
             if (devices.size != snapshot.devices.size ||
-                (0 until devices.size).any { devices.getElementAt(it).port != snapshot.devices[it].port }) {
+                (0 until devices.size).any { key(devices.getElementAt(it)) != key(snapshot.devices[it]) }) {
                 devices.removeAllElements()
                 snapshot.devices.forEach(devices::addElement)
-            } else {
-                snapshot.devices.forEachIndexed { i, d ->  // keep the model's items fresh for the renderer
-                    devices.removeElementAt(i); devices.insertElementAt(d, i)
-                }
+                devices.selectedItem = device?.let { d -> (0 until devices.size).map(devices::getElementAt).firstOrNull { it.port == d.port } }
+            } else if ((devices.selectedItem as? DeviceState)?.port != device?.port) {
+                devices.selectedItem = device?.let { d -> (0 until devices.size).map(devices::getElementAt).firstOrNull { it.port == d.port } }
             }
-            devices.selectedItem = device
         } finally {
             updating = false
         }

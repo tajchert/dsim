@@ -11,6 +11,7 @@ import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.wm.ToolWindowManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -53,6 +54,7 @@ class DsimController(private val project: Project, private val scope: CoroutineS
     private val ui get() = Dispatchers.EDT + ModalityState.any().asContextElement()
 
     private val listeners = mutableListOf<DsimListener>()
+    private val commands = Dispatchers.IO.limitedParallelism(1)
     private val wake = Channel<Unit>(Channel.CONFLATED)
 
     init {
@@ -79,17 +81,19 @@ class DsimController(private val project: Project, private val scope: CoroutineS
     /**
      * Runs `dsim <command> <port> <args...>` against the selected device in the background, then refreshes.
      * Errors become a balloon unless [onError] handles them. [onSuccess] runs on the EDT with stdout.
-     * Pass [withPort] = false for commands that take no PORT (e.g. "studio").
+     * Pass [withPort] = false for commands that take no PORT (e.g. "studio"). Pass [port] to target a specific
+     * device (e.g. the one a confirm dialog named); default is the current selection, read when this is called.
+     * Commands run one at a time, in call order.
      */
-    fun run(command: String, vararg args: String, withPort: Boolean = true, timeoutMs: Int = 30_000,
+    fun run(command: String, vararg args: String, withPort: Boolean = true, port: Int? = null, timeoutMs: Int = 30_000,
             onError: ((String) -> Unit)? = null, onSuccess: ((String) -> Unit)? = null) {
-        val port = selectedPort
+        val port = port ?: selectedPort
         if (withPort && port == null) {
             notify("No droidsim device selected", NotificationType.WARNING)
             return
         }
         val argv = listOf(command) + (if (withPort) listOf(port.toString()) else emptyList()) + args
-        scope.launch(Dispatchers.IO) {
+        scope.launch(commands) {
             val r = DsimCli.run(argv, timeoutMs)
             withContext(ui) {
                 if (r.ok) onSuccess?.invoke(r.stdout)
@@ -106,7 +110,13 @@ class DsimController(private val project: Project, private val scope: CoroutineS
 
     private suspend fun pollLoop() {
         while (true) {
-            if (toolWindowVisible()) poll()
+            try {
+                if (toolWindowVisible()) poll()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                thisLogger().warn("dsim poll failed", e)
+            }
             withTimeoutOrNull(POLL_MS) { wake.receive() }
         }
     }
@@ -133,7 +143,8 @@ class DsimController(private val project: Project, private val scope: CoroutineS
             }
             snapshot = next ?: DsimSnapshot.EMPTY
             snapshot.devices.forEach { d -> d.app?.substringBefore('/')?.let { lastPackages[d.port] = it } }
-            if (snapshot.device(selectedPort) == null) {
+            // Re-select only after a successful poll: a failed one has no device list, and must not lose the choice.
+            if (next != null && snapshot.device(selectedPort) == null) {
                 // Prefer the Studio device, then any device with an app, then any.
                 selectedPort = (snapshot.devices.firstOrNull { it.isStudio && it.appRunning }
                     ?: snapshot.devices.firstOrNull { it.appRunning }

@@ -35,6 +35,7 @@ import dev.tajchert.dsim.location.LatLon
 import dev.tajchert.dsim.location.MapPanel
 import dev.tajchert.dsim.location.Place
 import dev.tajchert.dsim.location.PlaceSearch
+import dev.tajchert.dsim.location.RouteData
 import dev.tajchert.dsim.location.Routes
 import dev.tajchert.dsim.location.SearchResult
 import java.awt.BorderLayout
@@ -433,8 +434,8 @@ class LocationTab(private val project: Project, private val controller: DsimCont
         routeFile = null
         routeHasTimes = false
         fileTimingRow.visible(false)
-        map.routeEditable = true
-        settings.lastRoute = Routes.encodeInline(map.route)
+        map.routeEditable = Routes.isEditable(map.route.size)
+        if (map.routeEditable) settings.lastRoute = Routes.encodeInline(map.route)
         refreshRouteSummary()
     }
 
@@ -444,8 +445,10 @@ class LocationTab(private val project: Project, private val controller: DsimCont
         map.route += prev
         routeBefore = prev
         routeFile = null
-        map.routeEditable = true
-        settings.lastRoute = Routes.encodeInline(map.route)
+        routeHasTimes = false
+        fileTimingRow.visible(false)
+        map.routeEditable = Routes.isEditable(map.route.size)
+        if (map.routeEditable) settings.lastRoute = Routes.encodeInline(map.route)
         map.repaint()
         refreshRouteSummary()
     }
@@ -456,21 +459,31 @@ class LocationTab(private val project: Project, private val controller: DsimCont
             .withTitle("Import Route")
         val file = FileChooser.chooseFile(descriptor, project, null) ?: return
         val path = file.toNioPath()
-        val data = runCatching { Routes.parseAny(Files.readString(path)) }.getOrElse {
-            controller.notify("Could not read ${file.name}: ${it.message}", com.intellij.notification.NotificationType.ERROR)
-            return
+        // Read and parse off the EDT; apply on the EDT.
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val r = runCatching { Routes.parseAny(Files.readAllBytes(path)) }
+            ApplicationManager.getApplication().invokeLater({
+                val data = r.getOrElse {
+                    controller.notify("Could not read ${file.name}: ${it.message}", com.intellij.notification.NotificationType.ERROR)
+                    return@invokeLater
+                }
+                if (data.points.size < 2) {
+                    controller.notify("${file.name}: a route needs at least 2 points", com.intellij.notification.NotificationType.WARNING)
+                    return@invokeLater
+                }
+                applyImported(data, path.toString())
+            }, com.intellij.openapi.application.ModalityState.any())
         }
-        if (data.points.size < 2) {
-            controller.notify("${file.name}: a route needs at least 2 points", com.intellij.notification.NotificationType.WARNING)
-            return
-        }
+    }
+
+    private fun applyImported(data: RouteData, path: String) {
         undo.addLast(map.route.toList())
         map.route.clear()
         map.route += data.points
         routeBefore = map.route.toList()
-        routeFile = path.toString()
+        routeFile = path
         routeHasTimes = data.hasTimes
-        map.routeEditable = data.points.size <= MAX_EDITABLE_POINTS
+        map.routeEditable = Routes.isEditable(data.points.size)
         fileTiming.isSelected = data.hasTimes
         fileTimingRow.visible(data.hasTimes)
         if (map.routeEditable) settings.lastRoute = Routes.encodeInline(map.route)
@@ -534,7 +547,8 @@ class LocationTab(private val project: Project, private val controller: DsimCont
             val switched = device?.port != lastPort
             this.device = device
             lastPort = device?.port
-            if (switched) { map.pendingPin = null; map.follow = true }
+            if (switched) map.follow = true
+            if (switched || device == null) map.pendingPin = null
             render(device)
         } finally {
             updating = false
@@ -657,6 +671,5 @@ class LocationTab(private val project: Project, private val controller: DsimCont
     }
 
     companion object {
-        private const val MAX_EDITABLE_POINTS = 200
     }
 }

@@ -20,8 +20,9 @@ data class LiveDisplay(val width: Int, val height: Int, val rotation: Int, val d
     val heightDp get() = height * 160 / densityDpi
 }
 
-/** What the running app currently sees. Null fields: that query failed. */
-data class LiveState(val display: LiveDisplay?, val locationEnabled: Boolean?, val position: Position?, val night: String?)
+/** What the running app currently sees. Null fields: that query failed. [sensors] is the raw `sensor list` text. */
+data class LiveState(val display: LiveDisplay?, val locationEnabled: Boolean?, val position: Position?, val night: String?,
+                     val sensors: String? = null)
 
 /**
  * Settings dsim saved for a device (re-applied on every app start). Mirrors
@@ -112,7 +113,7 @@ data class DsimSnapshot(
                     Position(it.dbl("latitude") ?: 0.0, it.dbl("longitude") ?: 0.0, it.dbl("altitude"),
                         it.dbl("accuracy"), it.dbl("speed"), it.str("source"), it.dbl("bearing"))
                 }
-                LiveState(d, lo?.get("enabled")?.takeIf { it.isJsonPrimitive }?.asBoolean, p, l.str("night"))
+                LiveState(d, lo?.get("enabled")?.takeIf { it.isJsonPrimitive }?.asBoolean, p, l.str("night"), l.str("sensors"))
             }
             return DeviceState(
                 port = o.int("port") ?: 0,

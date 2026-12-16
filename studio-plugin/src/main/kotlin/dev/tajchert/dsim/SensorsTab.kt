@@ -47,8 +47,6 @@ class SensorsTab(private val project: Project, private val controller: DsimContr
         }
     }
 
-    private var inFlight = false
-    private var lastFetch = 0L
     private var running = false
     private var lightTouched = false
 
@@ -109,25 +107,13 @@ class SensorsTab(private val project: Project, private val controller: DsimContr
     private fun hint(text: String) = JBLabel(text).apply { foreground = UIUtil.getContextHelpForeground(); font = JBUI.Fonts.smallFont() }
 
     private fun setPose(name: String) {
-        controller.run("sensor", "pose", name, onSuccess = { fetchSensors(force = true) })
+        controller.run("sensor", "pose", name)  // run() refreshes the polled state afterwards
     }
 
     private fun sendLight(lux: Int, moveSlider: Boolean) {
         if (!running) return
         if (moveSlider) slider.value = LuxScale.toPos(lux.toDouble())
-        controller.run("sensor", "set", "light", lux.toString(), onSuccess = { fetchSensors(force = true) })
-    }
-
-    private fun fetchSensors(force: Boolean = false) {
-        if (inFlight || !running) return
-        val now = System.currentTimeMillis()
-        if (!force && now - lastFetch < 1900) return
-        inFlight = true
-        lastFetch = now
-        controller.run("sensor", "list", onError = { inFlight = false }, onSuccess = { out ->
-            inFlight = false
-            showValues(SensorListParser.parse(out))
-        })
+        controller.run("sensor", "set", "light", lux.toString())
     }
 
     private fun showValues(m: Map<String, dev.tajchert.dsim.sensors.SensorReading>) {
@@ -170,6 +156,6 @@ class SensorsTab(private val project: Project, private val controller: DsimContr
         poseHint.text = if (device?.settings?.pose == null) "Default" else "Saved"
         val appRunning = device?.appRunning == true
         if (appRunning != running) applyEnabled(appRunning)
-        if (component.isShowing) fetchSensors()
+        if (appRunning) showValues(SensorListParser.parse(device?.live?.sensors.orEmpty()))
     }
 }

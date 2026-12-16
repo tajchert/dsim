@@ -35,6 +35,6 @@ object ClearAppData {
                 "install (onboarding and sign-in show again).$restart",
             "Clear App Data", "Clear Data", "Cancel", Messages.getWarningIcon())
         if (ok != Messages.OK) return
-        controller.run("clear", pkg, timeoutMs = 60_000) { controller.notify("Cleared $pkg data") }
+        controller.run("clear", pkg, port = device.port, timeoutMs = 60_000) { controller.notify("Cleared $pkg data") }
     }
 }

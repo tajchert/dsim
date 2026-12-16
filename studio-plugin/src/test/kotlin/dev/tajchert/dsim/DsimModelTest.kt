@@ -44,6 +44,24 @@ class DsimModelTest {
     }
 }
 
+class LiveSensorsTest {
+    private fun json(live: String) = """{"version":"0.3.4","presets":{},"poses":[],"devices":[{"port":5602,
+        "serial":"127.0.0.1:5602","role":"agent","settings":{},"live":$live}]}"""
+
+    @Test
+    fun parsesSensorsText() {
+        val d = DsimSnapshot.parse(json("""{"night":"no","sensors":"light values=300.0 listeners=1"}""")).devices.single()
+        assertEquals("light values=300.0 listeners=1", d.live!!.sensors)
+        assertEquals(300.0, dev.tajchert.dsim.sensors.SensorListParser.parse(d.live!!.sensors!!)["light"]!!.values[0], 0.0)
+    }
+
+    @Test
+    fun missingOrNullSensorsIsNull() {
+        assertNull(DsimSnapshot.parse(json("""{"night":"no"}""")).devices.single().live!!.sensors)
+        assertNull(DsimSnapshot.parse(json("""{"sensors":null}""")).devices.single().live!!.sensors)
+    }
+}
+
 class DsimCliVersionTest {
     @Test
     fun versionCheck() {

@@ -22,7 +22,6 @@ val studioPath = providers.gradleProperty("studioPath").filter { it.isNotBlank()
 dependencies {
     intellijPlatform {
         local(studioPath)
-        bundledPlugin("org.jetbrains.android") // only for the Running Devices / device picker hooks
         testFramework(TestFrameworkType.Platform)
     }
     testImplementation("junit:junit:4.13.2")

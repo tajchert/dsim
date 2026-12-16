@@ -21,3 +21,20 @@ class PositionParseTest {
         assertNull(p.bearing)
     }
 }
+
+class RouteEditableTest {
+    @org.junit.Test
+    fun largeRoutesStayNonEditable() {
+        org.junit.Assert.assertTrue(Routes.isEditable(Routes.MAX_EDITABLE_POINTS))
+        org.junit.Assert.assertFalse(Routes.isEditable(Routes.MAX_EDITABLE_POINTS + 1))
+    }
+
+    @org.junit.Test
+    fun parseAnyFromBytesDetectsEncoding() {
+        val gpx = """<?xml version="1.0" encoding="ISO-8859-1"?><gpx><trk><trkseg>
+            <trkpt lat="52.0" lon="21.0"><name>Łódź</name></trkpt><trkpt lat="52.1" lon="21.1"/></trkseg></trk></gpx>"""
+        val d = Routes.parseAny(gpx.toByteArray(Charsets.ISO_8859_1))
+        org.junit.Assert.assertEquals(2, d.points.size)
+        org.junit.Assert.assertEquals(2, Routes.parseAny("﻿52,21\n52.1,21.1".toByteArray()).points.size)
+    }
+}

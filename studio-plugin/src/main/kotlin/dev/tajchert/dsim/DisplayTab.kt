@@ -60,7 +60,7 @@ class DisplayTab(private val project: Project, private val controller: DsimContr
     ) { controller.run("rotate", it.toString()) }
     private val themePills = PillGroup(NightMode.values().map { it.label to it }, 3) { controller.run("night", it.arg) }
 
-    private val resizeLink = ActionLink("Reset size") { controller.run("size", "reset") }
+    private val resizeLink = ActionLink("Reset size") { dirty = false; controller.run("size", "reset") }
     private val rotateLink = ActionLink("Reset rotation") { controller.run("rotate", "reset") }
     private val themeLink = ActionLink("Reset theme") { controller.run("night", "reset") }
 
@@ -191,6 +191,7 @@ class DisplayTab(private val project: Project, private val controller: DsimContr
         cardGrid.removeAll()
         cards = presets.map { p ->
             PresetCard(p.name, DisplayLogic.presetTitle(p.name), DisplayLogic.presetDpLabel(p), p.widthPx, p.heightPx) {
+                dirty = false  // a preset replaces whatever was typed
                 controller.run("size", p.name)
             }.also { cardGrid.add(it) }
         }

@@ -168,9 +168,11 @@ class KeysTab(private val project: Project, private val controller: DsimControll
         shotButton.isEnabled = false
         controller.run("shot", file.absolutePath, onError = {
             shotButton.isEnabled = running
+            file.delete()
             controller.notify("Screenshot failed: $it", com.intellij.notification.NotificationType.ERROR)
         }, onSuccess = {
             shotButton.isEnabled = running
+            lastShot?.delete()  // the previous screenshot is no longer needed
             lastShot = file
             copyButton.isEnabled = true; saveButton.isEnabled = true
             LocalFileSystem.getInstance().refreshAndFindFileByIoFile(file)?.let {
