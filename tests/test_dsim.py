@@ -633,6 +633,21 @@ GPX = """<?xml version="1.0"?><gpx version="1.1" xmlns="http://www.topografix.co
 
 
 class DeviceSettingsTests(TmpHomeCase):
+    def test_state_json_without_app(self):
+        import json as _json
+        self.dsim.save_settings(5602, {"night": "yes"})
+        with mock.patch.object(self.dsim, "known_ports", return_value=[5600, 5602]), \
+                mock.patch.object(self.dsim, "read_pid", return_value=42), \
+                mock.patch.object(self.dsim, "app_running", return_value=False):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.dsim.cmd_state([])
+        d = _json.loads(out.getvalue())
+        self.assertEqual([x["role"] for x in d["devices"]], ["studio", "agent"])
+        self.assertEqual(d["devices"][1]["settings"], {"night": "yes"})
+        self.assertIsNone(d["devices"][1]["live"])
+        self.assertEqual(d["presets"]["tablet"], [2560, 1600, 320])
+
     def test_size_presets_keep_dp(self):
         self.assertEqual(self.dsim.parse_size("phone", 420), (1080, 2400))
         self.assertEqual(self.dsim.parse_size("tablet", 420), (3360, 2100))

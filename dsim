@@ -921,6 +921,45 @@ def cmd_device(port, rest):
             print(f"  {k:9} {v if isinstance(v, str) else json.dumps(v)}")
 
 
+def device_state(port):
+    """Everything a UI needs about one instance, as plain JSON-able data."""
+    st = {"port": port, "serial": serial_of(port), "instance": f"dev{port}",
+          "role": "studio" if port == STUDIO_PORT else "agent", "pid": read_pid(port),
+          "app": None, "settings": load_settings(port), "live": None}
+    if not app_running(port):
+        return st
+    live = {}
+    try:
+        ws = ctl_json(port, "windows").get("windows", [])
+        st["app"] = next((w.get("activity") for w in ws if w.get("activity")), None)
+    except (SockError, OSError, ValueError):
+        pass
+    try:
+        d = ctl_json(port, "display")
+        live["display"] = {k: d.get(k) for k in ("width", "height", "rotation", "densityDpi", "profileSize")}
+    except (SockError, OSError, ValueError):
+        pass
+    try:
+        loc = ctl_json(port, "location state")
+        live["location"] = {"enabled": loc.get("enabled"), "position": loc.get("position")}
+    except (SockError, OSError, ValueError):
+        pass
+    try:
+        m = re.search(r"Night mode: (\w+)", ctl(port, "night", timeout=5).decode())
+        live["night"] = m.group(1) if m else None
+    except (SockError, OSError):
+        pass
+    st["live"] = live
+    return st
+
+
+def cmd_state(rest):
+    """JSON for UIs (the Android Studio plugin): all instances, or one PORT."""
+    ports = [resolve_port(rest[0])] if rest else known_ports()
+    print(json.dumps({"version": VERSION, "presets": {k: list(v) for k, v in SIZE_PRESETS.items()},
+                      "poses": list(POSES), "devices": [device_state(p) for p in ports]}))
+
+
 # ---------------------------------------------------------------- setup
 
 BEGIN = "<!-- dsim:begin (managed by `dsim setup`; `dsim setup --remove` deletes it) -->"
@@ -1157,6 +1196,7 @@ Instances
   studio                      start the Android Studio instance: port {STUDIO_PORT}, with a window
   stop [PORT|--all]           stop instance(s) this wrapper started (by PID tree)
   ls                          list instances started by this wrapper
+  state [PORT]                JSON: devices, running app, saved and live settings (for UIs)
   doctor                      check CLI version, pack, adb, socket protocol
 
 Setup (re-run after `brew upgrade dsim`)
@@ -1281,6 +1321,8 @@ def main(argv):
                 stop(resolve_port(args[0] if args else None))
         elif cmd == "ls":
             cmd_ls()
+        elif cmd == "state":
+            cmd_state(args)
         elif cmd == "doctor":
             cmd_doctor()
         elif cmd == "setup":

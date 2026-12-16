@@ -1,0 +1,19 @@
+<idea-plugin>
+  <id>dev.tajchert.dsim</id>
+  <name>droidsim Controls</name>
+  <vendor url="https://github.com/tajchert/dsim">tajchert</vendor>
+  <description><![CDATA[
+    Controls for droidsim devices started with <a href="https://github.com/tajchert/dsim">dsim</a>:
+    location and GPX routes, screen size presets, rotation, dark theme, device pose and hardware keys.
+    Settings are kept per device and re-applied every time your app starts.
+  ]]></description>
+  <depends>com.intellij.modules.platform</depends>
+
+  <extensions defaultExtensionNs="com.intellij">
+    <toolWindow id="droidsim" anchor="right" secondary="false" icon="/icons/droidsim.svg"
+                factoryClass="dev.tajchert.dsim.DsimToolWindowFactory"/>
+    <notificationGroup id="droidsim" displayType="BALLOON"/>
+    <applicationConfigurable parentId="tools" instance="dev.tajchert.dsim.DsimConfigurable"
+                             id="dev.tajchert.dsim.settings" displayName="droidsim"/>
+  </extensions>
+</idea-plugin>

@@ -1,3 +1,7 @@
 __pycache__/
 *.pyc
 .worktrees/
+studio-plugin/.gradle/
+studio-plugin/build/
+studio-plugin/.intellijPlatform/
+studio-plugin/.kotlin/
