@@ -12,6 +12,7 @@
   <extensions defaultExtensionNs="com.intellij">
     <toolWindow id="droidsim" anchor="right" secondary="false" icon="/icons/droidsim.svg"
                 factoryClass="dev.tajchert.dsim.DsimToolWindowFactory"/>
+    <postStartupActivity implementation="dev.tajchert.dsim.DsimSnapshots"/>
     <notificationGroup id="droidsim" displayType="BALLOON"/>
     <applicationConfigurable parentId="tools" instance="dev.tajchert.dsim.DsimConfigurable"
                              id="dev.tajchert.dsim.settings" displayName="droidsim"/>

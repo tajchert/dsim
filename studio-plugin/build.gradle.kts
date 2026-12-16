@@ -38,3 +38,15 @@ intellijPlatform {
     buildSearchableOptions = false
     instrumentCode = false
 }
+
+// Sandbox Studio for visual checks: ./gradlew runIde -PrunIdeProject=/path/to/project
+val runIdeProject = providers.gradleProperty("runIdeProject")
+val snapshotsDir = providers.gradleProperty("snapshots") // -Psnapshots=/dir: save PNGs of every tab (DsimSnapshots)
+tasks.named<org.jetbrains.intellij.platform.gradle.tasks.RunIdeTask>("runIde") {
+    jvmArgumentProviders += CommandLineArgumentProvider {
+        listOf("-Ddisable.android.first.run=true", "-Didea.trust.all.projects=true",
+            "-Djb.consents.confirmation.enabled=false", "-Djb.privacy.policy.text=<!--999.999-->",
+            "-Didea.is.internal=false", "-Ddsim.path=${rootDir.parentFile}/dsim") + listOfNotNull(snapshotsDir.orNull?.let { "-Ddsim.snapshots=$it" })
+    }
+    argumentProviders += CommandLineArgumentProvider { listOfNotNull(runIdeProject.orNull) }
+}

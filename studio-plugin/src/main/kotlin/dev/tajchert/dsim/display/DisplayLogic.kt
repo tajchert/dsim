@@ -69,7 +69,7 @@ object DisplayLogic {
 
     /** "Phone small" for "phone-small". */
     fun presetTitle(name: String): String =
-        name.replace('-', ' ').replaceFirstChar { it.uppercase() }
+        if (name == "tv") "TV" else name.replace('-', ' ').replaceFirstChar { it.uppercase() }
 
     fun presetDpLabel(p: SizePreset) = "${pxToDp(p.widthPx, p.dpi)}×${pxToDp(p.heightPx, p.dpi)} dp"
 

@@ -42,7 +42,11 @@ class DisplayTab(private val project: Project, private val controller: DsimContr
 
     private val liveLabel = JBLabel().apply { setAllowAutoWrapping(true); setCopyable(false) }
     private val savedLabel = JBLabel().apply { setAllowAutoWrapping(true); foreground = UIUtil.getContextHelpForeground() }
-    private val cardGrid = JPanel(GridLayout(0, 2, JBUI.scale(6), JBUI.scale(6))).apply { isOpaque = false }
+    // An empty GridLayout reports a negative height (one gap of -6), which breaks the UI DSL: clamp it.
+    private val cardGrid = object : JPanel(GridLayout(0, 2, JBUI.scale(6), JBUI.scale(6))) {
+        override fun getPreferredSize() = super.getPreferredSize().let { java.awt.Dimension(maxOf(0, it.width), maxOf(0, it.height)) }
+        override fun getMinimumSize() = super.getMinimumSize().let { java.awt.Dimension(maxOf(0, it.width), maxOf(0, it.height)) }
+    }.apply { isOpaque = false }
     private var cards = emptyList<PresetCard>()
 
     private val widthField = JBTextField(5).apply { emptyText.text = "Width"; toolTipText = "Width" }

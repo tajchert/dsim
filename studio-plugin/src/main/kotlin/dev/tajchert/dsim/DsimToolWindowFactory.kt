@@ -75,7 +75,7 @@ class DsimToolWindowFactory : ToolWindowFactory, DumbAware {
 }
 
 /** Header (device picker + status) above the tabs; an empty state when no device runs. */
-class DsimPanel(project: Project, private val controller: DsimController) : JPanel(CardLayout()), com.intellij.openapi.Disposable {
+class DsimPanel(private val project: Project, private val controller: DsimController) : JPanel(CardLayout()), com.intellij.openapi.Disposable {
     private val tabs = DsimTabs.create(project, controller)
     private val devices = DefaultComboBoxModel<DeviceState>()
     private val picker = ComboBox(devices).apply {
@@ -101,12 +101,26 @@ class DsimPanel(project: Project, private val controller: DsimController) : JPan
         isOpaque = true
         background = JBColor.namedColor("Banner.infoBackground", JBColor(0xF5F8FE, 0x25324D))
     }
-    private val empty = JBPanelWithEmptyText().apply {
-        emptyText.text = "No droidsim device is running"
-        emptyText.appendLine(AllIcons.Actions.Execute, "Start device", SimpleTextAttributes.LINK_PLAIN_ATTRIBUTES) {
-            controller.run("studio", withPort = false, timeoutMs = 60_000)
+    private val empty = JBPanelWithEmptyText()
+    private var emptyFor: String? = "-"
+
+    /** Empty state: why nothing is shown, and the way out. setText clears the lines, so rebuild only on change. */
+    private fun showEmpty(error: String?) {
+        if (emptyFor == error) return
+        emptyFor = error
+        val t = empty.emptyText
+        if (error != null) {
+            t.text = error
+            t.appendLine("Settings", SimpleTextAttributes.LINK_PLAIN_ATTRIBUTES) {
+                ShowSettingsUtil.getInstance().showSettingsDialog(project, DsimConfigurable::class.java)
+            }
+        } else {
+            t.text = "No droidsim device is running"
+            t.appendLine(AllIcons.Actions.Execute, "Start device", SimpleTextAttributes.LINK_PLAIN_ATTRIBUTES) {
+                controller.run("studio", withPort = false, timeoutMs = 60_000)
+            }
+            t.appendLine("or run dsim studio in a terminal", SimpleTextAttributes.GRAYED_ATTRIBUTES, null)
         }
-        emptyText.appendLine("or run `dsim studio` in a terminal", SimpleTextAttributes.GRAYED_ATTRIBUTES, null)
     }
     private var updating = false
 
@@ -149,9 +163,7 @@ class DsimPanel(project: Project, private val controller: DsimController) : JPan
         } finally {
             updating = false
         }
-        val error = controller.lastError
-        if (error != null) empty.emptyText.text = error
-        else empty.emptyText.text = "No droidsim device is running"
+        showEmpty(controller.lastError)
         (layout as CardLayout).show(this, if (device == null) CARD_EMPTY else CARD_MAIN)
 
         status.text = when {

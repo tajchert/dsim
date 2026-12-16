@@ -4,6 +4,8 @@ import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
@@ -44,6 +46,9 @@ class DsimController(private val project: Project, private val scope: CoroutineS
     @Volatile var lastError: String? = null
         private set
 
+    /** EDT, also while a modal dialog is open (the tool window stays live behind dialogs). */
+    private val ui get() = Dispatchers.EDT + ModalityState.any().asContextElement()
+
     private val listeners = mutableListOf<DsimListener>()
     private val wake = Channel<Unit>(Channel.CONFLATED)
 
@@ -83,7 +88,7 @@ class DsimController(private val project: Project, private val scope: CoroutineS
         val argv = listOf(command) + (if (withPort) listOf(port.toString()) else emptyList()) + args
         scope.launch(Dispatchers.IO) {
             val r = DsimCli.run(argv, timeoutMs)
-            withContext(Dispatchers.EDT) {
+            withContext(ui) {
                 if (r.ok) onSuccess?.invoke(r.stdout)
                 else onError?.invoke(r.error) ?: notify("dsim ${argv.joinToString(" ")}: ${r.error}", NotificationType.ERROR)
             }
@@ -103,18 +108,23 @@ class DsimController(private val project: Project, private val scope: CoroutineS
         }
     }
 
-    private suspend fun toolWindowVisible(): Boolean = withContext(Dispatchers.EDT) {
+    private suspend fun toolWindowVisible(): Boolean = withContext(ui) {
         !project.isDisposed && ToolWindowManager.getInstance(project).getToolWindow(TOOL_WINDOW_ID)?.isVisible == true
     }
 
     private suspend fun poll() {
         val r = withContext(Dispatchers.IO) { DsimCli.run(listOf("state"), 10_000) }
+        val tooOld = if (r.ok) null else withContext(Dispatchers.IO) {
+            DsimCli.version()?.takeIf(DsimCli::isTooOld)?.let {
+                "dsim $it is too old for this plugin (needs ${DsimCli.MIN_VERSION}). Update: brew upgrade dsim"
+            }
+        }
         val next = if (r.ok) runCatching { DsimSnapshot.parse(r.stdout) }.onFailure {
             thisLogger().warn("bad dsim state output", it)
         }.getOrNull() else null
-        withContext(Dispatchers.EDT) {
+        withContext(ui) {
             lastError = when {
-                !r.ok -> r.error
+                !r.ok -> tooOld ?: r.error
                 next == null -> "dsim state returned unexpected output (update dsim: brew upgrade dsim)"
                 else -> null
             }

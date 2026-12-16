@@ -1,6 +1,8 @@
 package dev.tajchert.dsim.display
 
 import com.intellij.ui.JBColor
+import javax.accessibility.AccessibleContext
+import javax.accessibility.AccessibleRole
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import java.awt.BasicStroke
@@ -146,7 +148,13 @@ internal class PillGroup<T>(
                 override fun focusGained(e: FocusEvent) = repaint()
                 override fun focusLost(e: FocusEvent) = repaint()
             })
-            getAccessibleContext().accessibleName = label
+        }
+
+        override fun getAccessibleContext(): AccessibleContext {
+            if (accessibleContext == null) accessibleContext = object : AccessibleJComponent() {
+                override fun getAccessibleRole() = AccessibleRole.PUSH_BUTTON
+            }.also { it.accessibleName = label }
+            return accessibleContext
         }
 
         private fun pick() { selected = value; pills.forEach { it.repaint() }; onPick(value) }
@@ -222,7 +230,13 @@ internal class PresetCard(
             override fun focusGained(e: FocusEvent) = repaint()
             override fun focusLost(e: FocusEvent) = repaint()
         })
-        getAccessibleContext().accessibleName = "$titleText $dpText"
+    }
+
+    override fun getAccessibleContext(): AccessibleContext {
+        if (accessibleContext == null) accessibleContext = object : AccessibleJComponent() {
+            override fun getAccessibleRole() = AccessibleRole.PUSH_BUTTON
+        }.also { it.accessibleName = "$titleText $dpText" }
+        return accessibleContext
     }
 
     override fun getPreferredSize() = Dimension(JBUI.scale(110), JBUI.scale(96))
@@ -267,3 +281,4 @@ internal class PresetCard(
         return "$t…"
     }
 }
+

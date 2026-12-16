@@ -23,7 +23,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 TESTED_CLI = "1.1.17205650"
 STUDIO_PORT = 5600
 AGENT_PORTS = range(5602, 5700, 2)

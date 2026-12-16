@@ -13,8 +13,8 @@ data class DsimResult(val exitCode: Int, val stdout: String, val stderr: String,
     val error: String
         get() = when {
             timedOut -> "dsim timed out"
-            else -> stderr.lines().lastOrNull { it.isNotBlank() }?.removePrefix("dsim: ")?.trim()
-                ?: "dsim exited with $exitCode"
+            else -> (stderr.lines().lastOrNull { it.isNotBlank() }?.removePrefix("dsim: ")?.trim()
+                ?: "dsim exited with $exitCode").let { if (it.length > 160) it.take(157) + "..." else it }
         }
 }
 
@@ -32,11 +32,28 @@ object DsimCli {
 
     /** The dsim executable: the configured path, then the usual Homebrew/user locations, then PATH. */
     fun find(): File? {
+        System.getProperty("dsim.path")?.takeIf { it.isNotBlank() }?.let { return File(it) } // runIde: the repo's dsim
         DsimSettings.getInstance().dsimPath.trim().takeIf { it.isNotEmpty() }?.let { p ->
             return File(p).takeIf { it.canExecute() }
         }
         candidates.map(::File).firstOrNull { it.canExecute() }?.let { return it }
         return PathEnvironmentVariableUtil.findInPath("dsim")
+    }
+
+    /** Oldest dsim with everything the plugin calls (`dsim state`). */
+    const val MIN_VERSION = "0.3.0"
+
+    /** "0.2.0" from `dsim --version`, or null. Blocking. */
+    fun version(): String? = run(listOf("--version"), 5_000).takeIf { it.ok }?.stdout?.trim()?.removePrefix("dsim ")
+
+    fun isTooOld(version: String): Boolean {
+        val have = version.split('.').map { it.toIntOrNull() ?: 0 }
+        val need = MIN_VERSION.split('.').map { it.toInt() }
+        for (i in need.indices) {
+            val h = have.getOrElse(i) { 0 }
+            if (h != need[i]) return h < need[i]
+        }
+        return false
     }
 
     fun run(args: List<String>, timeoutMs: Int = 30_000): DsimResult {
